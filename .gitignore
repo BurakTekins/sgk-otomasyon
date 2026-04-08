@@ -24,3 +24,5 @@ downloads/*
 
 logs/*
 !logs/.gitkeep
+
+xlsx
