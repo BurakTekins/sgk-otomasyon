@@ -24,3 +24,6 @@ downloads/*
 
 logs/*
 !logs/.gitkeep
+
+# Local AI Models
+CHAMPION_V2/

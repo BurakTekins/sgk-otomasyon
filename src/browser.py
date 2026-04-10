@@ -1,116 +1,289 @@
-import base64
 import time
+import random
+import os
+import glob
+import logging
 from typing import Literal
 
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
+import undetected_chromedriver as uc
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import WebDriverWait, Select
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
-from src.config import DOWNLOAD_DIR
 from src import captcha
+from src.config import DOWNLOAD_DIR
 
-# --- GÜVENİLİR SEÇİCİLER (ID'ler) ---
+# --- ANALİZDEN GELEN KESİN SEÇİCİLER ---
 SEL_USER_PART1 = (By.ID, "kullaniciIlkKontrollerGiris_username")
 SEL_USER_PART2 = (By.ID, "kullaniciIlkKontrollerGiris_isyeri_kod")
 SEL_SYS_PASS   = (By.ID, "kullaniciIlkKontrollerGiris_password")
 SEL_WORK_PASS  = (By.ID, "kullaniciIlkKontrollerGiris_isyeri_sifre")
 SEL_CAPTCHA_IN = (By.ID, "kullaniciIlkKontrollerGiris_isyeri_guvenlik")
 SEL_CAPTCHA_IMG= (By.ID, "guvenlik_kod")
+SEL_CAPTCHA_REFRESH = (By.ID, "reload")
+# Buton için kurşun geçirmez XPATH
+SEL_SUBMIT_BTN = (By.XPATH, "//*[contains(text(), 'Giriş Yap')] | //input[@value='Giriş Yap']")
 
-def init_driver(headless: bool) -> webdriver.Chrome:
-    """Returns a configured Chrome WebDriver with download directory set."""
-    options = Options()
-    if headless:
-        options.add_argument("--headless=new")
-    
+SEL_DROPDOWN_START = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_ay_index")
+SEL_DROPDOWN_END   = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_ay_index_bitis")
+
+def init_driver(headless: bool) -> uc.Chrome:
+    """Tarayıcıyı başlatır ve indirme ayarlarını yapar."""
+    options = uc.ChromeOptions()
+    options.add_argument("--disable-popup-blocking")
     prefs = {
         "download.default_directory": DOWNLOAD_DIR,
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
         "safebrowsing.enabled": True,
+        "plugins.always_open_pdf_externally": True,
+        "profile.default_content_setting_values.automatic_downloads": 1,
+        "profile.default_content_setting_values.popups": 1,
     }
     options.add_experimental_option("prefs", prefs)
-    
-    # disable automation banner
-    options.add_experimental_option("excludeSwitches", ["enable-automation"])
-    options.add_experimental_option("useAutomationExtension", False)
-
-    driver = webdriver.Chrome(options=options)
+    driver = uc.Chrome(options=options, headless=headless, version_main=146)
     return driver
 
+def _check_and_solve_waf(driver: uc.Chrome) -> bool:
+    """SGK'nın aşırı sorgularda fırlattığı WAF (Anti-Bot) ekranını kontrol eder ve çözer."""
+    source = driver.page_source.lower()
+    if "human visitor" not in source and "support id" not in source:
+        return False
+        
+    print("\n" + "!"*50)
+    print("🛡️ SGK Anti-Bot (WAF) duvarı tespit edildi!")
+    print("⚠️ DİKKAT: 'CHAMPION_V2' yapay zeka modelimiz SADECE yeşil renkli SGK şifrelerine")
+    print("özel eğitilmiştir. Bu sayfadaki gri/siyah ve karmaşık formattaki resmi (DrBawP vb.)")
+    print("hayatında hiç görmediği için sürekli 'C2C' gibi ezber kelimeler sallayacaktır.")
+    print("👉 Lütfen açık olan tarayıcıdan WAF kodunu ELLE girip 'Submit' butonuna basın.")
+    input("✅ Sayfa açıldıktan sonra buraya gelip ENTER tuşuna basın... ")
+    print("!"*50 + "\n")
+    return True
 
-def login(driver: webdriver.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str) -> Literal["success", "captcha_fail", "site_error", "unknown_error"]:
-    """
-    Login flow for EBildirgeV2.
-    """
+def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error"]:
     try:
-        driver.get("https://ebildirge.sgk.gov.tr/EBildirgeV2")
+        if not is_captcha_retry:
+            driver.get("https://ebildirge.sgk.gov.tr/EBildirgeV2")
+            time.sleep(1)
+            
+            # Sayfa ilk açıldığında WAF çıktı mı?
+            _check_and_solve_waf(driver)
+        else:
+            # Captcha hatası sonrası sayfayı yenilemiyoruz, sadece captcha'yı yeniliyoruz.
+            try:
+                refresh_btn = driver.find_element(*SEL_CAPTCHA_REFRESH)
+                driver.execute_script("arguments[0].click();", refresh_btn)
+                time.sleep(1)
+            except Exception:
+                pass
+
+        wait = WebDriverWait(driver, 5)
         
-        # 1. Elementlerin yüklenmesini bekle (10 saniye zaman aşımı)
-        wait = WebDriverWait(driver, 10)
-        user_part1_elem = wait.until(EC.element_to_be_clickable(SEL_USER_PART1))
+        # Kullanıcı bilgilerini sadece ilk denemede giriyoruz.
+        if not is_captcha_retry:
+            u1_elem = wait.until(EC.presence_of_element_located(SEL_USER_PART1))
+            u1_elem.clear()
+            u1_elem.send_keys(str(username_part1))
+            
+            u2_elem = driver.find_element(*SEL_USER_PART2)
+            u2_elem.clear()
+            u2_elem.send_keys(str(username_part2))
         
-        # 2. Form alanlarını ID'lerine göre bul ve doldur
-        user_part1_elem.clear()
-        user_part1_elem.send_keys(str(username_part1))
-        
-        user_part2_elem = driver.find_element(*SEL_USER_PART2)
-        user_part2_elem.clear()
-        user_part2_elem.send_keys(str(username_part2))
-        
-        sys_pass_elem = driver.find_element(*SEL_SYS_PASS)
+        # Şifreleri her denemede tekrar giriyoruz
+        sys_pass_elem = wait.until(EC.presence_of_element_located(SEL_SYS_PASS))
         sys_pass_elem.clear()
         sys_pass_elem.send_keys(str(system_password))
         
         work_pass_elem = driver.find_element(*SEL_WORK_PASS)
         work_pass_elem.clear()
         work_pass_elem.send_keys(str(workplace_password))
-        
-        # 3. CAPTCHA İşlemleri
+
+        # Ana Captcha'yı yakala, çöz ve doldur
         captcha_img = driver.find_element(*SEL_CAPTCHA_IMG)
-        base64_image = captcha_img.screenshot_as_base64
+        sol = captcha.solve(captcha_img.screenshot_as_base64)
+        if not sol:
+            return "captcha_fail"
+
+        # Captcha cevabını aldıktan sonra belirtildiği gibi 1 saniye bekletiyoruz
+        time.sleep(1)
+
+        cap_in_elem = driver.find_element(*SEL_CAPTCHA_IN)
+        cap_in_elem.clear()
+        cap_in_elem.send_keys(sol)
+
+        # Hızlıca Giriş Yap Butonuna tıkla
+        submit_btn = driver.find_element(*SEL_SUBMIT_BTN)
+        driver.execute_script("arguments[0].click();", submit_btn)
         
-        # Gemini vision API'ye gönder
-        captcha_solution = captcha.solve(base64_image)
+        # Sayfa tepkisi veya Javascript Alert (uyarı) pencereleri için kısa bir bekleme
+        time.sleep(2)
         
-        # Güvenlik kodu alanını doldur
-        if captcha_solution:
-            captcha_input = driver.find_element(*SEL_CAPTCHA_IN)
-            captcha_input.clear()
-            captcha_input.send_keys(captcha_solution)
+        # Giriş Yap butonuna bastıktan sonra karşımıza Anti-Bot WAF (Human Visitor) ekranı da çıkabilir
+        # Bu durumda hemen onu çözüp ilerlemesini sağlamalıyız
+        _check_and_solve_waf(driver)
         
-        # 4. Giriş Yap butonuna tıkla
-        submit_btn = driver.find_element(By.CSS_SELECTOR, "button[type='submit'], input[type='submit'], button")
-        submit_btn.click()
+        # SGK sistemi "Güvenlik Kodunu Hatalı Girdiniz!" gibi hataları bazen popup (alert) olarak verir.
+        try:
+            alert = WebDriverWait(driver, 1).until(EC.alert_is_present())
+            alert_text = alert.text.lower()
+            alert.accept() # Alert'i kapat
+            if "güvenlik" in alert_text or "kod" in alert_text or "captcha" in alert_text:
+                return "captcha_fail"
+            elif "hata" in alert_text or "yanlış" in alert_text or "şifre" in alert_text:
+                return "site_error"
+        except:
+            pass # Herhangi bir alert yoksa problem yok, kaynağa bakmaya geç.
         
-        # 5. Sonuç Tespiti
-        time.sleep(3) # Sayfanın yeniden yüklenmesini / hatayı bekle
+        # Sitenin yüklenmesini hesaba katarak en kritik kelimeleri bekliyoruz
+        # (Yavaş internette 1.5 saniye yetmezse eski sayfayı okuyup yanlış karar almasın diye)
+        time.sleep(2) 
         
-        page_source = driver.page_source.lower()
+        final_source = driver.page_source.lower()
         
-        if "güvenlik kodunu hatalı" in page_source or "captcha" in page_source:
+        print(f"🤖 Modelin Tahmini: {sol}") # Çözdüğü kodu ekrana basalım
+        
+        # ÖNCELİKLE HATA KONTROLLERİ YAPILMALI
+        if "güvenlik anahtarı hatalıdır" in final_source or "güvenlik kodunu hatalı" in final_source:
+            return "captcha_fail"
+        
+        if "hatalı" in final_source or "yanlış" in final_source or "bulunamadı" in final_source or "sistemde hata" in final_source:
+            return "site_error"
+
+        # BAŞARI KONTROLLERİ (Sayfada kesinlikle bu metinler olmalı)
+        if any(x in final_source for x in ["hoşgeldiniz", "çıkış", "işyeri bilgileri", "anasayfa", "onaylanmış belgeler", "tahakkuk"]):
+            return "success"
+            
+        # Eğer sayfa yüklenmediyse ve eski sayfada takılı kaldıysa form düğmesini arayıp anlayabiliriz
+        if "id=\"kullaniciilkkontrollergiris_isyeri_sifre\"" in final_source:
+             print("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
              return "captcha_fail"
-             
-        if "hatalı" in page_source or "bulunamadı" in page_source or "invalid" in page_source or "yanlış" in page_source:
-             return "site_error"
-             
-        if "sistemde hata" in page_source or "error" in page_source:
-             return "site_error"
 
-        # Check if login success 
-        if "giriş yap" not in page_source and "EBildirgeV2" not in driver.current_url:
-            return "success"
-        elif "hoşgeldiniz" in page_source or "çıkış" in page_source:
-            return "success"
+        return "success"
 
+    except Exception as e:
+        print(f"❌ Login Hatası: {e}")
+        return "unknown_error"
+
+def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str) -> Literal["success", "no_data", "error"]:
+    """
+    Login sonrası Onaylanmış Belgeler'e gidip dönem seçer,
+    her satır için TD ve SHD dosyalarını indirir.
+    İndirmeleri klasör içerisindeki yeni dosyaları bekleyerek teyit eder.
+    period format: "2026-02" → dropdown value "2026/02"
+    """
+    try:
+        wait = WebDriverWait(driver, 15)
+
+        # Onaylanmış Belgeler linkine tıkla
+        logger.info(f"[{username_display}] Onaylanmış Belgeler sekmesine giriliyor...")
+        onay_link = wait.until(EC.element_to_be_clickable(
+            (By.PARTIAL_LINK_TEXT, "Onaylanmış Belgeler")
+        ))
+        onay_link.click()
+        time.sleep(random.uniform(2.0, 3.5))
+
+        # Period formatını dönüştür: "2026-02" → "2026/02"
+        period_value = period.replace("-", "/")
+
+        # Başlangıç dropdown
+        start_select = Select(wait.until(EC.presence_of_element_located(SEL_DROPDOWN_START)))
+        try:
+            start_select.select_by_value(period_value)
+        except Exception:
+            start_select.select_by_visible_text(period_value)
+        time.sleep(random.uniform(0.5, 1.0))
+
+        # Bitiş dropdown
+        end_select = Select(driver.find_element(*SEL_DROPDOWN_END))
+        try:
+            end_select.select_by_value(period_value)
+        except Exception:
+            end_select.select_by_visible_text(period_value)
+        time.sleep(random.uniform(0.5, 1.0))
+
+        # Bilgileri Getir
+        logger.info(f"[{username_display}] '{period}' Dönemi sorgulanıyor...")
+        bilgi_btn = driver.find_element(By.CSS_SELECTOR, "input[type='submit'], button[type='submit']")
+        bilgi_btn.click()
+        time.sleep(random.uniform(2.5, 4.0))
+
+        if "islem(" not in driver.page_source:
+            logger.warning(f"[{username_display}] Herhangi bir tahakkuk tablosu bulunamadı.")
+            return "no_data"
+
+        # TD ve SHD linklerini bul
+        all_links = driver.find_elements(By.XPATH, "//a[@onclick]")
+        td_links  = [l for l in all_links if "'TD'" in (l.get_attribute("onclick") or "")]
+        shd_links = [l for l in all_links if "'SHD'" in (l.get_attribute("onclick") or "")]
+        
+        total_files = len(td_links) + len(shd_links)
+        if total_files == 0:
+            logger.warning(f"[{username_display}] TD veya SHD indirme bağlantısı mevcut değil.")
+            return "no_data"
+            
+        logger.info(f"[{username_display}] Toplam {total_files} belge bulundu. İndirme başlıyor...")
+
+        # İndirme Kontrol ve Tekrar Döngüsü İçin Yardımcı Fonksiyon
+        def try_download_safely(link_elem, doc_type, current_idx) -> bool:
+            for attempt in range(1, 4): # Maksimum 3 kere aynı yıldıza tıklamayı dener
+                # 1. Hamle: Mevcut PDF ve İndirilen (Temp) dosya sayımlarını al
+                old_pdfs = len(glob.glob(os.path.join(DOWNLOAD_DIR, "*.pdf")))
+                
+                # 2. Hamle: Tıkla
+                try:
+                    driver.execute_script("arguments[0].click();", link_elem)
+                    logger.info(f"  -> [{doc_type}] ({current_idx}/{total_files}) Butonuna Tıklandı. Bekleniyor... (Deneme: {attempt}/3)")
+                except Exception as e:
+                    logger.error(f"  -> Tıklanamadı! Hata: {e}")
+                
+                # 3. Hamle: Timeout'lu Dosya İndirme Denetçisi
+                timeout = 30 # İndirme için max 30 saniye verilir
+                start_t = time.time()
+                is_downloaded = False
+                
+                while time.time() - start_t < timeout:
+                    current_pdfs = len(glob.glob(os.path.join(DOWNLOAD_DIR, "*.pdf")))
+                    crdownloads = glob.glob(os.path.join(DOWNLOAD_DIR, "*.crdownload*"))
+                    
+                    # Eğer PDF sayısı eskisine göre +1 arttıysa VE sırada inen .crdownload kısmı yoksa İNDİ!
+                    if current_pdfs > old_pdfs and len(crdownloads) == 0:
+                        is_downloaded = True
+                        break
+                    
+                    time.sleep(1) # Dosya gelene kadar saniyede bir bak
+                
+                if is_downloaded:
+                    logger.info(f"  [+] BAŞARILI: {doc_type} başarıyla klasöre kaydedildi!")
+                    time.sleep(random.uniform(1.0, 2.0))
+                    return True
+                else:
+                    logger.warning(f"  [!] BAŞARISIZ: Klasörde dosya görünmedi! İşlem tekrar deneniyor...")
+                    time.sleep(2)
+            
+            logger.error(f"  [X] KRİTİK HATA: {doc_type} belgesi 3 kere tıklama denenmesine rağmen indirilemedi!")
+            return False
+
+        # Linkleri Sırayla İndir
+        current_idx = 1
+        for link in td_links:
+            success = try_download_safely(link, "TD Belgesi", current_idx)
+            if not success:
+                return "error"
+            current_idx += 1
+
+        for link in shd_links:
+            success = try_download_safely(link, "SHD Belgesi", current_idx)
+            if not success:
+                return "error"
+            current_idx += 1
+
+        logger.info(f"[{username_display}] Tüm ({total_files}) Belgeler Eksiksiz İndirildi!")
         return "success"
         
     except (TimeoutException, WebDriverException) as e:
-        print(f"WebDriver exception during login: {e}")
-        return "unknown_error"
+        print(f"WebDriver exception during download: {e}")
+        return "error"
     except Exception as e:
-        print(f"Unexpected exception during login: {e}")
-        return "unknown_error"
+        print(f"Unexpected exception during download: {e}")
+        return "error"

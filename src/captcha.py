@@ -1,22 +1,41 @@
-import google.generativeai as genai
-from src.config import GEMINI_API_KEY
+import io
+import base64
+import torch
+from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+from PIL import Image
 
-genai.configure(api_key=GEMINI_API_KEY)
+from src.config import MODEL_DIR
+
+print("Model yükleniyor... (Lütfen bekleyin)")
+processor = TrOCRProcessor.from_pretrained(MODEL_DIR)
+model = VisionEncoderDecoderModel.from_pretrained(MODEL_DIR)
+model.eval()
+print("Model kullanıma hazır!")
 
 def solve(base64_image: str) -> str:
-    # Set up the model
-    # The prompt explicitly specifies gemini-1.5-flash
-    model = genai.GenerativeModel('gemini-1.5-flash')
+    """
+    Takes a base64 encoded image string, solves the captcha using TrOCR,
+    and returns the text.
+    """
+    image_data = base64.b64decode(base64_image)
+    image_source = io.BytesIO(image_data)
     
-    # We pass the image as a dictionary with mime_type and base64 data to Gemini
-    image_part = {
-        "mime_type": "image/png",
-        "data": base64_image
-    }
+    # Resmi aç ve RGB'ye çevir
+    image = Image.open(image_source).convert("RGB")
     
-    prompt = "This is a CAPTCHA image. Return only the characters you see, nothing else."
+    # Resmi modelin anlayacağı piksellere çevir
+    pixel_values = processor(image, return_tensors="pt").pixel_values
     
-    response = model.generate_content([image_part, prompt])
+    # Modeli tahmin etmeye zorla
+    with torch.no_grad():
+        generated_ids = model.generate(
+            pixel_values,
+            max_length=10, 
+            min_length=3,
+            num_beams=4, 
+            early_stopping=True
+        )
     
-    # Return the raw string response stripped of whitespace
-    return response.text.replace(" ", "").strip()
+    # Çıkan sonucu harflere çevir ve boşlukları temizle
+    pred_text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
+    return pred_text.strip().replace(" ", "").upper()
