@@ -183,8 +183,13 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         onay_link.click()
         time.sleep(random.uniform(2.0, 3.5))
 
-        # Period formatını dönüştür: "2026-02" → "2026/02"
-        period_value = period.replace("-", "/")
+        # Frontend'den gelen periyot (örn: 2026-02) için 1 ay öncesi hesaplanıyor
+        year, month = map(int, period.split('-'))
+        month -= 1
+        if month <= 0:
+            month += 12
+            year -= 1
+        period_value = f"{year}/{month:02d}"
 
         # Başlangıç dropdown
         start_select = Select(wait.until(EC.presence_of_element_located(SEL_DROPDOWN_START)))
