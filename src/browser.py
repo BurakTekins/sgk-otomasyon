@@ -28,12 +28,12 @@ SEL_SUBMIT_BTN = (By.XPATH, "//*[contains(text(), 'Giriş Yap')] | //input[@valu
 SEL_DROPDOWN_START = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_ay_index")
 SEL_DROPDOWN_END   = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_ay_index_bitis")
 
-def init_driver(headless: bool) -> uc.Chrome:
+def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
     """Tarayıcıyı başlatır ve indirme ayarlarını yapar."""
     options = uc.ChromeOptions()
     options.add_argument("--disable-popup-blocking")
     prefs = {
-        "download.default_directory": DOWNLOAD_DIR,
+        "download.default_directory": download_dir,
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
         "safebrowsing.enabled": True,
@@ -46,22 +46,15 @@ def init_driver(headless: bool) -> uc.Chrome:
     return driver
 
 def _check_and_solve_waf(driver: uc.Chrome) -> bool:
-    """SGK'nın aşırı sorgularda fırlattığı WAF (Anti-Bot) ekranını kontrol eder ve çözer."""
+    """SGK'nın fırlattığı WAF (Anti-Bot) ekranını veya beklenmedik sayfaları kontrol eder."""
     source = driver.page_source.lower()
     if "human visitor" not in source and "support id" not in source:
         return False
         
-    print("\n" + "!"*50)
-    print("🛡️ SGK Anti-Bot (WAF) duvarı tespit edildi!")
-    print("⚠️ DİKKAT: 'CHAMPION_V2' yapay zeka modelimiz SADECE yeşil renkli SGK şifrelerine")
-    print("özel eğitilmiştir. Bu sayfadaki gri/siyah ve karmaşık formattaki resmi (DrBawP vb.)")
-    print("hayatında hiç görmediği için sürekli 'C2C' gibi ezber kelimeler sallayacaktır.")
-    print("👉 Lütfen açık olan tarayıcıdan WAF kodunu ELLE girip 'Submit' butonuna basın.")
-    input("✅ Sayfa açıldıktan sonra buraya gelip ENTER tuşuna basın... ")
-    print("!"*50 + "\n")
-    return True
+    # Eğer WAF varsa sistemi kilitletmek yerine doğrudan hata fırlat!
+    raise Exception("Kritik Hata: SGK Anti-Bot (WAF) duvarı tespit edildi! İşlem güvenli şekilde iptal ediliyor.")
 
-def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error"]:
+def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error"]:
     try:
         if not is_captcha_retry:
             driver.get("https://ebildirge.sgk.gov.tr/EBildirgeV2")
@@ -163,9 +156,11 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
 
     except Exception as e:
         print(f"❌ Login Hatası: {e}")
+        if "WAF" in str(e):
+            return "waf_error"
         return "unknown_error"
 
-def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str) -> Literal["success", "no_data", "error"]:
+def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str, download_dir: str = DOWNLOAD_DIR) -> Literal["success", "no_data", "error"]:
     """
     Login sonrası Onaylanmış Belgeler'e gidip dönem seçer,
     her satır için TD ve SHD dosyalarını indirir.
@@ -183,8 +178,13 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         onay_link.click()
         time.sleep(random.uniform(2.0, 3.5))
 
-        # Period formatını dönüştür: "2026-02" → "2026/02"
-        period_value = period.replace("-", "/")
+        # Frontend'den gelen periyot (örn: 2026-02) için 1 ay öncesi hesaplanıyor
+        year, month = map(int, period.split('-'))
+        month -= 1
+        if month <= 0:
+            month += 12
+            year -= 1
+        period_value = f"{year}/{month:02d}"
 
         # Başlangıç dropdown
         start_select = Select(wait.until(EC.presence_of_element_located(SEL_DROPDOWN_START)))
@@ -228,7 +228,7 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         def try_download_safely(link_elem, doc_type, current_idx) -> bool:
             for attempt in range(1, 4): # Maksimum 3 kere aynı yıldıza tıklamayı dener
                 # 1. Hamle: Mevcut PDF ve İndirilen (Temp) dosya sayımlarını al
-                old_pdfs = len(glob.glob(os.path.join(DOWNLOAD_DIR, "*.pdf")))
+                old_pdfs = len(glob.glob(os.path.join(download_dir, "*.pdf")))
                 
                 # 2. Hamle: Tıkla
                 try:
@@ -243,8 +243,8 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
                 is_downloaded = False
                 
                 while time.time() - start_t < timeout:
-                    current_pdfs = len(glob.glob(os.path.join(DOWNLOAD_DIR, "*.pdf")))
-                    crdownloads = glob.glob(os.path.join(DOWNLOAD_DIR, "*.crdownload*"))
+                    current_pdfs = len(glob.glob(os.path.join(download_dir, "*.pdf")))
+                    crdownloads = glob.glob(os.path.join(download_dir, "*.crdownload*"))
                     
                     # Eğer PDF sayısı eskisine göre +1 arttıysa VE sırada inen .crdownload kısmı yoksa İNDİ!
                     if current_pdfs > old_pdfs and len(crdownloads) == 0:
