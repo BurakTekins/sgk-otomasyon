@@ -61,7 +61,7 @@ def _check_and_solve_waf(driver: uc.Chrome) -> bool:
     print("!"*50 + "\n")
     return True
 
-def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error"]:
+def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error"]:
     try:
         # Eğer görünmeyen başka bir sekme kaldıysa ilk sekmeye geri dön
         if len(driver.window_handles) > 0:
@@ -165,6 +165,8 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
 
     except Exception as e:
         print(f"❌ Login Hatası: {e}")
+        if "WAF" in str(e):
+            return "waf_error"
         return "unknown_error"
 
 def wait_for_ajax_and_load(driver: uc.Chrome, timeout=10):
