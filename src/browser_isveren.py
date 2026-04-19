@@ -31,7 +31,9 @@ SEL_DROPDOWN_START = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_
 SEL_DROPDOWN_END   = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_ay_index_bitis")
 
 def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
+    os.makedirs(download_dir, exist_ok=True)
     """Tarayıcıyı başlatır ve indirme ayarlarını yapar."""
+    abs_download_dir = os.path.abspath(download_dir)
     options = uc.ChromeOptions()
     
     # Portable Chromium varsa onu kullan
@@ -40,10 +42,11 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
 
     options.add_argument("--disable-popup-blocking")
     prefs = {
-        "download.default_directory": download_dir,
+        "download.default_directory": abs_download_dir,
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
-        "safebrowsing.enabled": True,
+        "safebrowsing.enabled": False,
+        "safebrowsing.disable_download_protection": True,
         "plugins.always_open_pdf_externally": True,
         "profile.default_content_setting_values.automatic_downloads": 1,
         "profile.default_content_setting_values.popups": 1,
@@ -63,8 +66,17 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
         options=options, 
         headless=False,
         version_main=147,
-        browser_executable_path=CHROMIUM_EXECUTABLE
+        browser_executable_path=CHROMIUM_EXECUTABLE if CHROMIUM_EXECUTABLE else None
     )
+    
+    try:
+        driver.execute_cdp_cmd("Page.setDownloadBehavior", {
+            "behavior": "allow",
+            "downloadPath": abs_download_dir
+        })
+    except Exception as e:
+        pass
+
     return driver
 
 def _check_and_solve_waf(driver: uc.Chrome) -> bool:
@@ -298,13 +310,28 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         try:
             secim_elem = wait.until(EC.presence_of_element_located((By.ID, "secim")))
             Select(secim_elem).select_by_value("3")
+            # Garantilemek için JS ile de tetikliyoruz:
+            driver.execute_script("arguments[0].value = '3'; arguments[0].dispatchEvent(new Event('change'));", secim_elem)
+            wait_for_ajax_and_load(driver, timeout=5)
+
+            # Asgari Destek yılı için hedef yılı bul ve 'sec' ID'li dropdown'dan seç
+            try:
+                sec_dropdown = wait.until(EC.presence_of_element_located((By.ID, "sec")))
+                sec_select = Select(sec_dropdown)
+                target_year_str = str(year)
+                try:
+                    sec_select.select_by_visible_text(target_year_str)
+                    driver.execute_script("arguments[0].dispatchEvent(new Event('change'));", sec_dropdown)
+                    logger.info(f"[{username_display}] Asgari Destek için hedef yıl ({target_year_str}) başarıyla seçildi.")
+                    time.sleep(2)
+                except Exception as ex_year:
+                    logger.warning(f"[{username_display}] Yıl ({target_year_str}) dropdown'da bulunamadı, varsayılan yılda kalındı. {str(ex_year)[:50]}")
+            except Exception as e_sec:
+                logger.info(f"[{username_display}] Asgari destek yılı ('sec' dropdown) bulunamadı, varsayılan yıl ile devam ediliyor.")
+
         except Exception as e:
             logger.error(f"[{username_display}] 'secim' dropdown yüklenemedi. Zaten Asgari Destek yoktur. Hata: {str(e)[:50]}")
             return "error"
-        
-        # Garantilemek için JS ile de tetikliyoruz:
-        driver.execute_script("arguments[0].value = '3'; arguments[0].dispatchEvent(new Event('change'));", secim_elem)
-        wait_for_ajax_and_load(driver, timeout=5)
 
         # Listele (secimBelirle_0) butonuna bas
         try:

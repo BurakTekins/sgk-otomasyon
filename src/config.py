@@ -8,22 +8,23 @@ load_dotenv()
 HEADLESS_STR = os.environ.get("HEADLESS", "false").lower()
 HEADLESS = HEADLESS_STR in ("true", "1", "yes")
 
-# EXE UYUMU: sys.frozen kontrolü ile kök dizini bulma
+# EXE UYUMU
 if getattr(sys, 'frozen', False):
     BASE_DIR = Path(sys.executable).parent
 else:
     BASE_DIR = Path(__file__).parent.parent
 
-DOWNLOAD_DIR = str((BASE_DIR / "testpdf").resolve())
+DOWNLOAD_DIR = str((BASE_DIR / "default_download").resolve())
 MODEL_DIR = str((BASE_DIR / "CHAMPION_V2").resolve())
 
-# Opsiyonel: Taşınabilir Chromium (Eğer exe'nin veya dizinin yanında "chromium" klasörü varsa)
-# Mac için .app içindeki executable yolunu, Windows için chrome.exe'yi kontrol edebiliriz
-import platform
-if sys.platform == "darwin":
-    _chr_path = BASE_DIR / "chromium" / "Chromium.app" / "Contents" / "MacOS" / "Chromium"
-else:
-    _chr_path = BASE_DIR / "chromium" / "chrome.exe"
+# Chrome path detection
+CANDIDATES = [
+    BASE_DIR / "chrome-win64" / "chrome.exe",
+    BASE_DIR / "chromium" / "chrome.exe",
+]
 
-CHROMIUM_PATH = _chr_path
-CHROMIUM_EXECUTABLE = str(CHROMIUM_PATH) if CHROMIUM_PATH.exists() else None
+if sys.platform == "darwin":
+    CANDIDATES.append(BASE_DIR / "chromium" / "Chromium.app" / "Contents" / "MacOS" / "Chromium")
+
+CHROMIUM_PATH = next((p for p in CANDIDATES if p.exists()), None)
+CHROMIUM_EXECUTABLE = str(CHROMIUM_PATH) if CHROMIUM_PATH else None

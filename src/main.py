@@ -332,7 +332,8 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
 
     tasks = []
     guncel_sehir = "Bilinmeyen_Sehir"
-    ana_dizin = output_dir if output_dir else os.path.dirname(os.path.dirname(__file__))
+    from src.config import BASE_DIR
+    ana_dizin = output_dir if output_dir else str(BASE_DIR)
 
     checkpoints_dir = os.path.join(ana_dizin, "checkpoints")
     os.makedirs(checkpoints_dir, exist_ok=True)
@@ -410,7 +411,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         "no_data": "İki sistemde de belge bulunamadı"
     }
     
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         futures = {executor.submit(process_single_task, t, ana_dizin, period, stop_event, is_headless, logger, visible_lock, file_move_lock, error_state, error_callback): t for t in tasks}
         completed_count = 0
         total_count = len(tasks)

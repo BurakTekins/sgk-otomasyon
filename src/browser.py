@@ -32,6 +32,7 @@ SEL_DROPDOWN_END   = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_
 
 def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
     """Tarayıcıyı başlatır ve indirme ayarlarını yapar."""
+    abs_download_dir = os.path.abspath(download_dir)
     options = uc.ChromeOptions()
     
     # Portable Chromium varsa onu kullan
@@ -40,10 +41,11 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
         
     options.add_argument("--disable-popup-blocking")
     prefs = {
-        "download.default_directory": download_dir,
+        "download.default_directory": abs_download_dir,
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
-        "safebrowsing.enabled": True,
+        "safebrowsing.enabled": False,
+        "safebrowsing.disable_download_protection": True,
         "plugins.always_open_pdf_externally": True,
         "profile.default_content_setting_values.automatic_downloads": 1,
         "profile.default_content_setting_values.popups": 1,
@@ -63,8 +65,17 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
         options=options, 
         headless=False,
         version_main=147,
-        browser_executable_path=CHROMIUM_EXECUTABLE
+        browser_executable_path=CHROMIUM_EXECUTABLE if CHROMIUM_EXECUTABLE else None
     )
+
+    try:
+        driver.execute_cdp_cmd("Page.setDownloadBehavior", {
+            "behavior": "allow",
+            "downloadPath": abs_download_dir
+        })  
+    except Exception as e:
+        pass
+
     return driver
 
 def _check_and_solve_waf(driver: uc.Chrome) -> bool:
