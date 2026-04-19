@@ -269,39 +269,25 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
 
         # 2. İŞVEREN menüsüne tıkla
         logger.info(f"[{username_display}] İşveren menüsüne tıklanıyor...")
-        # Tıklanabilirlik yerine doğrudan DOM'da var olmasını bekliyoruz
         isveren_menu = wait.until(EC.presence_of_element_located((By.XPATH, "//a[@href='#' and normalize-space()='İŞVEREN']")))
-        
-        # Olası mouse/koordinat kaymalarını veya başka bir elementin üstüne binmesini es geçmek için
-        # SADECE Javascript ile tıklama yapıyoruz. Bu, animasyona takılmadan kesin hedef vurur.
         driver.execute_script("arguments[0].click();", isveren_menu)
-        
-        # Menünün aşağı doğru kayarak açılma animasyonunu kesin olarak bekle (Aksi halde altındaki menü kaçıyor)
         time.sleep(2)
 
         # 3. MÜFREDAT KARTI linkine tıkla
         logger.info(f"[{username_display}] Müfredat Kartı alt menüsüne tıklanıyor...")
         mufredat_menu = wait.until(EC.presence_of_element_located((By.ID, "menuForm:anaMenu1subItem0")))
         driver.execute_script("arguments[0].click();", mufredat_menu)
-        
-        # Sayfanın yüklenmesini bekle
         time.sleep(3)
 
         # --- AŞAMA 1: 6661 Asgari Destek İndirme ---
         logger.info(f"[{username_display}] 6661 Asgari Destek işlemleri başlatılıyor...")
-
-        # Sayfanın / AJAX'ın hazır olmasını akıllıca bekle (Bulduğu an yarım saniyelik reaksiyonla geçer)
         wait_for_ajax_and_load(driver, timeout=10)
 
         # --- KRİTİK IFRAME KONTROLÜ ---
-        # İşveren sistemindeki "Müfredat Kartı" aslında sayfanın içinde bir iframe olabilir.
         try:
-            # Önce ana sayfaya dönelim (ne olur ne olmaz)
             driver.switch_to.default_content()
-            # "anaKapsam" veya isimsiz bir iframe varsa ona odaklanmayı deneyelim
             iframes = driver.find_elements(By.TAG_NAME, "iframe")
             if len(iframes) > 0:
-                # Olası ana içeriği taşıyan iframe
                 driver.switch_to.frame(iframes[0])
                 logger.info(f"[{username_display}] Sayfa bir IFrame (Çerçeve) kullanıyor. İlgili çerçeveye geçiş yapıldı.")
         except Exception:
@@ -343,7 +329,6 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         
         logger.info(f"[{username_display}] Listele butonuna basıldı. PDF butonunun gelmesi (AJAX) bekleniyor...")
         wait_for_ajax_and_load(driver, timeout=15)
-        # Ekstra tablo render payı
         time.sleep(1)
 
         # Pdf Döküm Al (asgariDestekHazirlaPdfOlustur_0) butonuna tıkla
@@ -374,7 +359,6 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         logger.info(f"[{username_display}] Sayfaya ulaşıldı ve Aşama 1 tamamlandı. Aşama 2 (Müfredat) işlemleri başlıyor...")
 
         # --- AŞAMA 2: Müfredat PDF İndirme ---
-        # Seçim Şekli'ni 1 (Dönem) yap
         try:
             muf_secim_elem = wait.until(EC.presence_of_element_located((By.ID, "muf_secim")))
             Select(muf_secim_elem).select_by_value("1")
@@ -386,14 +370,10 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
 
         logger.info(f"[{username_display}] AŞAMA 2 TARİH SEÇİMİ VE İNDİRME İŞLEMLERİ BAŞLATILIYOR...")
 
-        # --- AŞAMA 2: Tarihleri Girme ve İndirme ---
         try:
-            # Dropdown elementlerini bul
             baslangic_kutu = wait.until(EC.presence_of_element_located((By.ID, "secimBelirle_donem_yil_ay_index_bas")))
             bitis_kutu = wait.until(EC.presence_of_element_located((By.ID, "secimBelirle_donem_yil_ay_index_bit")))
             
-            # Değerleri görünür metne göre (Visible Text) seç
-            # (Seçeneklerin Value'su sıralı indeks, texti ise "2026/02" formatında)
             Select(baslangic_kutu).select_by_visible_text(period_value)
             driver.execute_script("arguments[0].dispatchEvent(new Event('change'));", baslangic_kutu)
             
@@ -406,7 +386,6 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         except Exception as e:
             logger.error(f"[{username_display}] Tarih girişi sırasında (Aşama 2) hata meydana geldi. İstenen tarih bulunamamış olabilir: {str(e)[:50]}")
 
-        # Listele (secimBelirle_0) butonuna TEKRAR basıyoruz (Tabloyu Müfredata göre günceller)
         try:
             listele_btn = wait.until(EC.element_to_be_clickable((By.ID, "secimBelirle_0")))
             driver.execute_script("arguments[0].click();", listele_btn)
@@ -417,7 +396,6 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
             logger.error(f"[{username_display}] Aşama 2: 'Listele' butonu (secimBelirle_0) bulunamadı!")
             return "error"
 
-        # Müfredat Karti Pdf Döküm Al butonuna tıkla (readme'den: secimBelirle_mufredatKartiPdf)
         try:
             mufredat_pdf_btn = WebDriverWait(driver, 10).until(EC.element_to_be_clickable((By.ID, "secimBelirle_mufredatKartiPdf")))
             logger.info(f"[{username_display}] Müfredat Kartı PDF belgesi indiriliyor...")
@@ -434,8 +412,19 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         except Exception:
             logger.error(f"[{username_display}] 'Müfredat PDF Döküm Al' butonu çıkmadı! Kayıt olmayabilir.")
             return "error"
-            
+
         logger.info(f"[{username_display}] İşveren sistemi üzerindeki iki evrağın indirme operasyonu tamamlandı.")
+
+        # Açık kalan sekmeleri kapat, ilk sekmeye dön
+        try:
+            handles = driver.window_handles
+            for handle in handles[1:]:
+                driver.switch_to.window(handle)
+                driver.close()
+            driver.switch_to.window(driver.window_handles[0])
+        except Exception:
+            pass
+
         return "success"
         
     except (TimeoutException, WebDriverException) as e:

@@ -411,7 +411,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         "no_data": "İki sistemde de belge bulunamadı"
     }
     
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         futures = {executor.submit(process_single_task, t, ana_dizin, period, stop_event, is_headless, logger, visible_lock, file_move_lock, error_state, error_callback): t for t in tasks}
         completed_count = 0
         total_count = len(tasks)
