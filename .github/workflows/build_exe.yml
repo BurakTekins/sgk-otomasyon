@@ -1,7 +1,7 @@
 name: Build Windows EXE
 
 on:
-  workflow_dispatch:  # Sadece biz manuel butona basarsak çalışacak
+  workflow_dispatch:
 
 jobs:
   build:
@@ -9,24 +9,28 @@ jobs:
 
     steps:
     - name: Checkout the repository
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
 
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
-        python-version: '3.10'
+        python-version: '3.11' # pyproject.toml'a gore uyumlu olan
+
+    - name: Install uv
+      run: pip install uv
 
     - name: Install dependencies
       run: |
-        python -m pip install --upgrade pip
-        pip install pyinstaller
-        pip install requests undetected-chromedriver selenium pandas openpyxl pillow opencv-python customtkinter python-dotenv pytesseract
-        # Eğer requirements.txt varsa üst satır yerine direkt sunu da kullanabilirsin:
-        # pip install -r requirements.txt
+        uv pip install --system pyinstaller
+        uv pip install --system -e .
+        # Ekstra test ve build paketleri lazimsa diye:
+        uv pip install --system opencv-python requests pytesseract
+      shell: powershell
 
     - name: Build the EXE
       run: |
-        pyinstaller --noconfirm --noconsole --name "SGK_Otomasyon" src\main.py
+        pyinstaller --noconfirm --onedir src/gui.py --name SGK_Otomasyon --hidden-import customtkinter --collect-all customtkinter
+      shell: powershell
 
     - name: Upload EXE as Artifact
       uses: actions/upload-artifact@v4
