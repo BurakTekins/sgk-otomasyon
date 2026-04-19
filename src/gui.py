@@ -4,7 +4,9 @@ import logging
 import customtkinter as ctk
 import tkinter.filedialog as fd
 
+import sys
 from src.main import run_automation
+from src.config import MODEL_DIR, CHROMIUM_EXECUTABLE
 
 # Karanlık tema ve mavi renkler
 ctk.set_appearance_mode("dark")
@@ -30,9 +32,11 @@ class TextboxHandler(logging.Handler):
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
+        
+        self._startup_checks()
 
         self.title("SGK Otomasyon Botu")
-        self.geometry("600x500")
+        self.geometry("850x700")
 
         # 1. DOSYA SEÇİM ALANI
         self.frame_top = ctk.CTkFrame(self)
@@ -109,6 +113,20 @@ class App(ctk.CTk):
         # Durdurma Event'i
         self.stop_event = threading.Event()
 
+    def _startup_checks(self):
+        errors = []
+        if not os.path.exists(MODEL_DIR):
+            errors.append(f"❌ CHAMPION_V2 (Captcha Modeli) klasörü bulunamadı!\nBeklenen Konum: {MODEL_DIR}")
+        
+        # Eğer config'de executable atanmışsa ve yoksa
+        if CHROMIUM_EXECUTABLE and not os.path.exists(CHROMIUM_EXECUTABLE):
+            errors.append(f"❌ Chromium tarayıcısı bulunamadı!\nBeklenen Konum: {CHROMIUM_EXECUTABLE}")
+            
+        if errors:
+            import tkinter.messagebox as messagebox
+            messagebox.showerror("Başlangıç Hatası", "Programın çalışması için gerekli dosyalar eksik:\n\n" + "\n\n".join(errors))
+            sys.exit(1)
+
     def select_directory(self):
         dirpath = fd.askdirectory(title="Çıktı Klasörünü Seçin")
         if dirpath:
@@ -130,7 +148,7 @@ class App(ctk.CTk):
     def stop_automation(self):
         self.stop_event.set()
         self.btn_stop.configure(state="disabled", text="DURDURULUYOR...")
-        self._log_to_textbox("\n-- İptal komutu verildi, mevcut işlem bitince (veya döngü başına dönünce) sistem duracak... --\n")
+        self._log_to_textbox("\n-- DURDURMA KOMUTU VERİLDİ. Mevcut işlem bitince duracak. --\n")
 
     def start_automation(self):
         period = f"{self.combo_year.get()}-{self.combo_month.get()}"
@@ -165,7 +183,7 @@ class App(ctk.CTk):
     def run_bot_thread(self, excel_path, period, is_headless, output_dir):
         try:
             # Otomasyonu çağırırken ekrandaki GUI Handler ve Event'i yolluyoruz
-            summary = run_automation(excel_path=excel_path, period=period, gui_handler=self.gui_handler, stop_event=self.stop_event, is_headless=is_headless, output_dir=output_dir, progress_callback=self.update_progress)
+            summary = run_automation(excel_path=excel_path, period=period, gui_handler=self.gui_handler, stop_event=self.stop_event, is_headless=is_headless, output_dir=output_dir, progress_callback=self.update_progress, error_callback=self.show_critical_error)
             self._log_to_textbox("\nİŞLEM TAMAMLANDI VEYA DURDURULDU!")
             if summary:
                 self.show_summary_popup(summary)
@@ -191,6 +209,13 @@ class App(ctk.CTk):
             self.textbox_log.see(ctk.END)
             self.textbox_log.configure(state="disabled")
         self.after(0, append)
+
+    def show_critical_error(self, message):
+        """Kritik hataları ekranda popup olarak gösterir."""
+        def popup():
+            from tkinter import messagebox
+            messagebox.showerror("Kritik Hata", message)
+        self.after(0, popup)
 
     def update_progress(self, current, total, success_count, fail_count):
         """İlerleme çubuğunu ve metni günceller."""

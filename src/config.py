@@ -16,3 +16,14 @@ else:
 
 DOWNLOAD_DIR = str((BASE_DIR / "testpdf").resolve())
 MODEL_DIR = str((BASE_DIR / "CHAMPION_V2").resolve())
+
+# Opsiyonel: Taşınabilir Chromium (Eğer exe'nin veya dizinin yanında "chromium" klasörü varsa)
+# Mac için .app içindeki executable yolunu, Windows için chrome.exe'yi kontrol edebiliriz
+import platform
+if sys.platform == "darwin":
+    _chr_path = BASE_DIR / "chromium" / "Chromium.app" / "Contents" / "MacOS" / "Chromium"
+else:
+    _chr_path = BASE_DIR / "chromium" / "chrome.exe"
+
+CHROMIUM_PATH = _chr_path
+CHROMIUM_EXECUTABLE = str(CHROMIUM_PATH) if CHROMIUM_PATH.exists() else None
