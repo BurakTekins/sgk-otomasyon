@@ -3,164 +3,540 @@ import logging
 import os
 import sys
 import time
+import random
 from datetime import datetime
 from typing import Dict, Any, List
 
 import pandas as pd
+import shutil
+import glob
+import concurrent.futures
+import threading
 
-from src.config import HEADLESS
-from src import browser
+from src.config import HEADLESS, DOWNLOAD_DIR
+from src import browser_isveren
+from src import browser as browser_ebildirge
 
+def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None):
+    guncel_sehir = task_dict["sehir"]
+    mevcut_sube_adi = task_dict["sube"]
+    username_part1 = task_dict["user1"]
+    username_part2 = task_dict["user2"]
+    system_password = task_dict["sys_pass"]
+    workplace_password = task_dict["work_pass"]
+    username_display = f"[{guncel_sehir}-{mevcut_sube_adi}] {username_part1}/{username_part2}"
+
+    ortak_klasor = os.path.join(ana_dizin, guncel_sehir, "6661 ASGARİ ÜCRET DESTEĞİ")
+    sube_klasor = os.path.join(ana_dizin, guncel_sehir, mevcut_sube_adi)
+    
+    os.makedirs(ortak_klasor, exist_ok=True)
+    if mevcut_sube_adi and mevcut_sube_adi != "nan":
+        os.makedirs(sube_klasor, exist_ok=True)
+
+    temp_dl_dir = os.path.join(ana_dizin, "temp", f"dl_{guncel_sehir}_{mevcut_sube_adi.replace('/', '_')}_{username_part1}")
+    os.makedirs(temp_dl_dir, exist_ok=True)
+
+    logger.info(f"--- Görev Başlatılıyor: {username_display} ---")
+
+    # Görünür tarayıcı sınırlaması (Aynı anda sadece 1 adet)
+    task_is_headless = True
+    if is_headless:
+        task_is_headless = True
+    else:
+        if visible_lock is not None and visible_lock.acquire(blocking=False):
+            task_is_headless = False
+        else:
+            task_is_headless = True
+
+    drv = None
+    def ensure_driver_alive():
+        nonlocal drv
+        for i in range(1, 4):
+            if stop_event and stop_event.is_set(): return False
+            try:
+                if drv is not None:
+                    _ = drv.current_window_handle
+                    return True
+            except:
+                try: drv.quit()
+                except: pass
+                drv = None
+            try:
+                drv = browser_isveren.init_driver(task_is_headless, download_dir=temp_dl_dir)
+                return True
+            except Exception as e:
+                logger.error(f"[{username_display}] Tarayıcı açılamadı, tekrar deneniyor ({i}/3)... Hata: {str(e)[:150]}")
+                time.sleep(2)
+        return False
+
+    status = "max_retry_exceeded"
+    last_error = ""
+    total_attempts = 0
+    success = False
+    backoff_schedule = [5, 10, 15, 30]
+
+    try:
+        for attempt_num in range(1, 6):
+            if stop_event and stop_event.is_set(): break
+            if not ensure_driver_alive(): break
+            
+            try: 
+                drv.delete_all_cookies()
+                drv.execute_script("window.localStorage.clear(); window.sessionStorage.clear();")
+            except: pass
+
+            total_attempts = attempt_num
+            
+            def run_module(driver_instance, mod, label):
+                fails = 0
+                while fails < 3:
+                    if stop_event and stop_event.is_set(): 
+                        return "stopped"
+                        
+                    logger.info(f"[{username_display}] {label} sistemine giriş deneniyor... Deneme: {attempt_num}/5")
+                    res = mod.login(driver_instance, username_part1, username_part2, system_password, workplace_password, is_captcha_retry=(fails > 0))
+                    if res == "success":
+                        logger.info(f"[{username_display}] {label} sistemine girildi! İndirme başlatılıyor...")
+                        dl = mod.download_documents(driver_instance, period, logger, username_display, download_dir=temp_dl_dir)
+                        return dl # success, no_data, error
+                    elif res == "captcha_fail":
+                        fails += 1
+                        time.sleep(3)
+                        continue
+                    else:
+                        return res # site_error, unknown_error
+                return "captcha_fail"
+
+            try:
+                # Önce İşveren sayfası
+                isveren_res = run_module(drv, browser_isveren, "İŞVEREN")
+                
+                # Başarılı ise aradaki sekmeleri/sayfaları sıfırlayıp E-Bildirge'ye geç
+                if isveren_res in ("success", "no_data"):
+                    # E-Bildirge geçişi öncesi kısa mola
+                    time.sleep(2)
+                    ebildirge_res = run_module(drv, browser_ebildirge, "E-BİLDİRGE")
+                    
+                    if ebildirge_res in ("success", "no_data"):
+                        success = True
+                        if isveren_res == "no_data" and ebildirge_res == "no_data":
+                            status = "no_data"
+                            last_error = "Herhangi bir belge bulunamadı"
+                            logger.warning(f"[{username_display}] İki sistemde de belge bulunamadı, Hatalı listesine eklenecek.")
+                        else:
+                            status = "success"
+                            last_error = ""
+                            logger.info(f"[{username_display}] HER İKİ SİSTEM DE TAMAMLANDI. PDF'ler Taşınıyor...")
+                                
+                        # CRDOWNLOAD KONTROLÜ: Taşıma öncesinde inmesi devam eden dosya var mı emin ol
+                        wait_for_crdownload = 0
+                        while glob.glob(os.path.join(temp_dl_dir, "*.crdownload*")) and wait_for_crdownload < 15:
+                            logger.info(f"[{username_display}] .crdownload uzantılı inen dosyalar var, taşıma için bekleniyor...")
+                            time.sleep(1)
+                            wait_for_crdownload += 1
+
+                        pdf_files = glob.glob(os.path.join(temp_dl_dir, "*.pdf"))
+                        for pdf_file in pdf_files:
+                            dosya_adi = os.path.basename(pdf_file)
+                            
+                            # Sadece İndirilen Asgari Destek veya Asgari Ücret Destek belgelerini ortak klasöre koy
+                            if "AsgariDestek" in dosya_adi or "Asgari_Ucret_Destegi" in dosya_adi:
+                                yeni_ad = f"{mevcut_sube_adi}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else dosya_adi
+                                if file_move_lock: file_move_lock.acquire()
+                                try:
+                                    hedef = os.path.join(ortak_klasor, yeni_ad)
+                                    counter = 1
+                                    while os.path.exists(hedef):
+                                        yeni_ad_farkli = f"{mevcut_sube_adi}_{counter}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else f"{dosya_adi.replace('.pdf', '')}_{counter}.pdf"
+                                        hedef = os.path.join(ortak_klasor, yeni_ad_farkli)
+                                        counter += 1
+                                    shutil.move(pdf_file, hedef)
+                                finally:
+                                    if file_move_lock: file_move_lock.release()
+                            else:
+                                # MüfredatKartı, TahakkukFişi ve HizmetFişi gibi diğer TÜM evraklar BİZZAT firmanın kendi klasörüne gidecek
+                                hedef_dizin = sube_klasor if mevcut_sube_adi and mevcut_sube_adi != "nan" else ortak_klasor
+                                
+                                if file_move_lock: file_move_lock.acquire()
+                                try:
+                                    # Aynı isimde bir dosya varsa (örn: MufredatKarti.pdf), üzerine yazmak yerine yanına numara ekleyerek taşı
+                                    hedef = os.path.join(hedef_dizin, dosya_adi)
+                                    counter = 1
+                                    while os.path.exists(hedef):
+                                        gen_ad = f"{dosya_adi.replace('.pdf', '')}_{counter}.pdf"
+                                        hedef = os.path.join(hedef_dizin, gen_ad)
+                                        counter += 1
+                                    shutil.move(pdf_file, hedef)
+                                finally:
+                                    if file_move_lock: file_move_lock.release()
+                    
+                    elif ebildirge_res == "captcha_fail":
+                        last_error = "Birçok kez Captcha Hatası"
+                        status = "site_error"
+                    elif ebildirge_res in ("site_error", "unknown_error", "waf_error"):
+                        last_error = ebildirge_res
+                        if ebildirge_res == "waf_error": status = "waf_error"
+                    else:
+                        last_error = "download_failed"
+                        status = "download_error"
+                else:
+                    if isveren_res == "captcha_fail":
+                        last_error = "Birçok kez Captcha Hatası"
+                        status = "site_error"
+                    elif isveren_res in ("site_error", "unknown_error", "waf_error"):
+                        last_error = isveren_res
+                        if isveren_res == "waf_error": status = "waf_error"
+                    else:
+                        last_error = "download_failed"
+                        status = "download_error"
+            except Exception as e:
+                logger.error(f"İkili sistem çalıştırılırken hata: {e}")
+                last_error = "unknown_error"
+
+            if success: break
+            if last_error == "waf_error":
+                logger.warning(f"[{username_display}] WAF (Anti-Bot) engeli tespit edildi, bu şifre atlanıyor ve hata olarak kaydediliyor.")
+                break
+            
+            if attempt_num < 5:
+                time.sleep(backoff_schedule[attempt_num - 1])
+
+        # Başarıyla tamamlandıysa mühür dosyasını oluştur
+        # DİKKAT: "no_data" durumlarında mühür ALINMAYACAK (gerektiğinde sonraki çalışmada tekrar denebilsin)
+        if success and status == "success":
+            muhur_yolu = task_dict.get("muhur_yolu")
+            if muhur_yolu:
+                try:
+                    open(muhur_yolu, 'w').close()
+                except Exception as e:
+                    logger.error(f"[{username_display}] Mühür dosyası oluşturulamadı: {e}")
+
+    finally:
+        try:
+            if drv: drv.quit()
+        except: pass
+        
+        if not task_is_headless and visible_lock is not None:
+            try: visible_lock.release()
+            except: pass
+        
+        try: shutil.rmtree(temp_dl_dir, ignore_errors=True)
+        except: pass
+
+    # Error state management
+    if error_state is not None:
+        with error_state["lock"]:
+            if status in ("success", "no_data"):
+                error_state["consecutive_fails"] = 0
+                error_state["consecutive_waf"] = 0
+            elif status == "waf_error":
+                error_state["consecutive_waf"] += 1
+                if error_state["consecutive_waf"] >= 3:
+                    msg = "Üst üste 3 kez WAF hatası alındı, SGK sisteminde sorun olabilir. Sistem durduruluyor!"
+                    logger.critical(msg)
+                    if error_callback:
+                        error_callback(msg)
+                    if stop_event:
+                        stop_event.set()
+            elif last_error in ("site_error", "unknown_error", "max_retry_exceeded", "download_failed"):
+                error_state["consecutive_fails"] += 1
+                error_state["consecutive_waf"] = 0
+                if error_state["consecutive_fails"] >= 5:
+                    msg = "Üst üste 5 sunucu hatası alındı, sistem durduruluyor!"
+                    logger.critical(msg)
+                    if error_callback:
+                        error_callback(msg)
+                    if stop_event:
+                        stop_event.set()
+                        
+    return {
+        "username": username_display,
+        "status": status,
+        "attempts": total_attempts,
+        "last_error": last_error,
+        "original_row": task_dict.get("original_row", []),
+        "muhur_yolu": task_dict.get("muhur_yolu"),
+        "sehir": guncel_sehir,
+        "sube": mevcut_sube_adi,
+        "user1": username_part1
+    }
 
 def setup_logging() -> logging.Logger:
-    log_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
-    os.makedirs(log_dir, exist_ok=True)
+    import sys
+    from datetime import timedelta
     
+    # 1. EXE UYUMU: Çalışan dosyanın gerçek konumunu bul
+    if getattr(sys, 'frozen', False):
+        # Uygulama .exe olarak çalışıyorsa, exe'nin yanına "logs" açar
+        base_dir = os.path.dirname(sys.executable)
+    else:
+        # Geliştirici ortamındaysa (script), src klasörünün bir üstüne açar
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    log_dir = os.path.join(base_dir, "logs")
+    os.makedirs(log_dir, exist_ok=True)
+
+    # 2. RETENTION (TEMİZLİK) MEKANİZMASI: 60 günden eski logları sil (Disk şişmesin)
+    try:
+        otuz_gun_once = datetime.now() - timedelta(days=60)
+        for root, dirs, files in os.walk(log_dir):
+            for file in files:
+                if file.startswith("sgk_") and file.endswith(".log"):
+                    dosya_yolu = os.path.join(root, file)
+                    # Dosyanın oluşturulma/değiştirilme tarihine bak
+                    dosya_zamani = datetime.fromtimestamp(os.path.getctime(dosya_yolu))
+                    if dosya_zamani < otuz_gun_once:
+                        os.remove(dosya_yolu)
+    except Exception:
+        pass # Temizlikte oluşacak geçici bir izin hatası ana sistemi durdurmasın
+
+    # 3. GÜNLÜK LOG DOSYASI OLUŞTURMA
     date_str = datetime.now().strftime("%Y%m%d")
     log_file = os.path.join(log_dir, f"sgk_{date_str}.log")
-    
+
     logger = logging.getLogger("sgk_otomasyon")
     logger.setLevel(logging.INFO)
-    
-    # Avoid duplicate handlers if setup_logging is called multiple times
+
     if not logger.handlers:
         file_handler = logging.FileHandler(log_file, encoding='utf-8')
-        file_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-        file_handler.setFormatter(file_formatter)
+        # Formatın içine satır numarası ve fonksiyon adı da ekleyebilirsin ama bu hali temiz
+        file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
         logger.addHandler(file_handler)
-        
+
         console_handler = logging.StreamHandler(sys.stdout)
-        console_formatter = logging.Formatter('%(levelname)s: %(message)s')
-        console_handler.setFormatter(console_formatter)
+        console_handler.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
         logger.addHandler(console_handler)
-        
+
     return logger
 
+def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = None, stop_event: threading.Event = None, is_headless: bool = True, output_dir: str = None, progress_callback=None, error_callback=None):
+    logger = setup_logging()
+    if gui_handler and gui_handler not in logger.handlers:
+        gui_handler.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
+        logger.addHandler(gui_handler)
+
+    logger.info(f"İşlem başlatılıyor... Dönem: {period}")
+    logger.info(f"Kullanılacak Excel Dosyası: {excel_path}")
+
+    try:
+        df = pd.read_excel(excel_path, header=None, dtype=str)
+        df = df.fillna("") # Boş değerleri nan yerine boş string yapar
+    except Exception as e:
+        logger.error(f"Excel dosyası okunamadı (Hata: {e})")
+        if error_callback:
+            error_callback(f"Excel dosyası okunamadı (Hata: {e})")
+        return
+
+    results: List[Dict[str, Any]] = []
+    backoff_schedule = [5, 30, 120, 300]
+
+    tasks = []
+    guncel_sehir = "Bilinmeyen_Sehir"
+    from src.config import BASE_DIR
+    ana_dizin = output_dir if output_dir else str(BASE_DIR)
+
+    checkpoints_dir = os.path.join(ana_dizin, "checkpoints")
+    os.makedirs(checkpoints_dir, exist_ok=True)
+
+    skipped_count = 0
+    for index, row in df.iterrows():
+        if len(row) <= 4:
+            logger.warning(f"Excel satır {index + 2} atlanıyor: Eksik veya hatalı veri (Yeterli sütun yok).")
+            continue
+
+        mevcut_sube_adi = str(row[0]).strip()
+        if mevcut_sube_adi.endswith('.0'): mevcut_sube_adi = mevcut_sube_adi[:-2]
+
+        if (not str(row[1]).strip() or str(row[1]).strip() == "nan") and (mevcut_sube_adi and mevcut_sube_adi != "nan"):
+            guncel_sehir = mevcut_sube_adi
+            logger.info(f"==> Yeni Şehir Tespit Edildi: {guncel_sehir}")
+            continue
+
+        username_part1    = str(row[1]).strip()
+        username_part2    = str(row[2]).strip()
+        system_password   = str(row[3]).strip()
+        workplace_password = str(row[4]).strip()
+
+        if username_part1.endswith('.0'): username_part1 = username_part1[:-2]
+        if username_part2.endswith('.0'): username_part2 = username_part2[:-2]
+        if system_password.endswith('.0'): system_password = system_password[:-2]
+        if workplace_password.endswith('.0'): workplace_password = workplace_password[:-2]
+
+        if not username_part1 or username_part1 == "nan":
+             continue
+
+        ortak_klasor = os.path.join(ana_dizin, guncel_sehir, "6661 ASGARİ ÜCRET DESTEĞİ")
+        sube_klasor = os.path.join(ana_dizin, guncel_sehir, mevcut_sube_adi)
+        
+        safe_sehir = str(guncel_sehir).replace('/', '_').replace('\\', '_')
+        safe_sube = str(mevcut_sube_adi).replace('/', '_').replace('\\', '_')
+        muhur_yolu = os.path.join(checkpoints_dir, f"tamamlandi_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
+
+        # Atlama (Checkpoint) Mantığı
+        if os.path.exists(muhur_yolu):
+            logger.info(f"[{guncel_sehir}-{mevcut_sube_adi}] Zaten tamamlanmış, atlanıyor...")
+            skipped_count += 1
+            continue
+
+        tasks.append({
+            "sehir": guncel_sehir,
+            "sube": mevcut_sube_adi,
+            "user1": username_part1,
+            "user2": username_part2,
+            "sys_pass": system_password,
+            "work_pass": workplace_password,
+            "original_row": row.values.tolist(),
+            "muhur_yolu": muhur_yolu
+        })
+
+    logger.info(f"Hafızaya alınan toplam görev sayısı: {len(tasks)} (Daha önce başarıyla tamamlanıp atlanan: {skipped_count})")
+    
+    if len(tasks) == 0:
+        logger.info("Tüm liste zaten başarıyla tamamlanmış veya liste boş! Çıkılıyor.")
+        if progress_callback:
+            progress_callback(0, 0, skipped_count, 0)
+        return {"total": skipped_count, "success": skipped_count, "failed": 0, "audit_failed": 0}
+    
+    visible_lock = threading.Lock()
+    file_move_lock = threading.Lock()
+    error_state = {"consecutive_fails": 0, "consecutive_waf": 0, "lock": threading.Lock()}
+    
+    error_labels_map = {
+        "site_error": "SGK Sitesi / Şifre Hatası",
+        "unknown_error": "Bilinmeyen Hata / Çökme",
+        "waf_error": "SGK Anti-Bot (WAF) Engeli",
+        "max_retry_exceeded": "5 Deneme Hakkı Tükendi",
+        "captcha_fail": "Sürekli Captcha Hatası",
+        "download_failed": "İndirme Zaman Aşımı",
+        "no_data": "İki sistemde de belge bulunamadı"
+    }
+    
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        futures = {executor.submit(process_single_task, t, ana_dizin, period, stop_event, is_headless, logger, visible_lock, file_move_lock, error_state, error_callback): t for t in tasks}
+        completed_count = 0
+        total_count = len(tasks)
+        success_so_far = 0
+        fail_so_far = 0
+        
+        if progress_callback:
+            progress_callback(completed_count, total_count, success_so_far, fail_so_far)
+
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                res = future.result()
+                results.append(res)
+                
+                # İnsancıl hata isimlendirmesi
+                if res["last_error"] in error_labels_map:
+                    res["last_error"] = error_labels_map[res["last_error"]]
+                    
+                completed_count += 1
+                res["_was_success"] = (res["status"] == "success")
+                if res["status"] == "success":
+                    success_so_far += 1
+                else:
+                    fail_so_far += 1
+
+                if progress_callback:
+                    progress_callback(completed_count, total_count, success_so_far, fail_so_far)
+
+            except Exception as e:
+                logger.error(f"Görev sırasında beklenmeyen bir Thread hatası oluştu: {e}", exc_info=True)
+                completed_count += 1
+                fail_so_far += 1
+                if progress_callback:
+                    progress_callback(completed_count, total_count, success_so_far, fail_so_far)
+
+    logger.info("--------------------")
+    logger.info(f"Yüklenen Toplam Hesap Sayısı: {len(results)}")
+
+    logger.info("Fiziksel dosya denetimi yapılıyor...")
+    gercek_basarili_sayisi = 0
+    audit_failed_count = 0
+    for r in results:
+        if r["status"] == "success": # no_data logları da mühür gerektirmeyeceği için çıkarıldı
+            guncel_sehir = r["sehir"]
+            mevcut_sube_adi = r["sube"]
+            username_part1 = r["user1"]
+            
+            safe_sehir = str(guncel_sehir).replace('/', '_').replace('\\', '_')
+            safe_sube = str(mevcut_sube_adi).replace('/', '_').replace('\\', '_')
+            muhur_yolu = os.path.join(checkpoints_dir, f"tamamlandi_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
+            
+            if os.path.exists(muhur_yolu):
+                gercek_basarili_sayisi += 1
+            else:
+                logger.warning(f"[{r['username']}] Beklenen mühür dosyası bulunamadı! Başarısız listesine aktarılıyor.")
+                r["status"] = "audit_failed"
+                r["last_error"] = error_labels_map.get("missing_checkpoint_file", "Fiziksel Mühür Eksik")
+                audit_failed_count += 1
+                
+                # GUI Raporu için sayıları geriye doğru düzelt (sadece önceden success sayıldıysa)
+                if r.get("_was_success", False):
+                    success_so_far -= 1
+                    fail_so_far += 1
+                    if progress_callback:
+                        progress_callback(completed_count, total_count, success_so_far, fail_so_far)
+
+    logger.info(f"Mutabakat tamamlandı: {gercek_basarili_sayisi} gerçek başarılı dosya bulundu.")
+
+    successful = [r for r in results if r["status"] == "success"]
+    failed     = [r for r in results if r["status"] != "success"]
+    
+    logger.info(f"Tamamlanan İşlem         : {len(successful)}")
+    logger.info(f"Hata Veren/Olmayan İşlem : {len(failed)}")
+
+    if failed:
+        logger.warning("\n--- Başarısız Olan Müşteriler ---")
+        for r in failed:
+            logger.warning(f" > {r['username']} (Hata Sebebi: {r['last_error']}, Deneme Sayısı: {r['attempts']})")    
+            
+        # AJANIN YANLIŞLIKLA SİLDİĞİ EXCEL KODU GERİ EKLENDİ
+        try:
+            failed_rows = []
+            
+            # Başarısızları "Şehir" adına göre grupla (Orijinal giriş Excel'i ile aynı formatta basmak için)
+            by_city = {}
+            for f in failed:
+                sehir = f.get("sehir", "Bilinmeyen_Sehir")
+                by_city.setdefault(sehir, []).append(f)
+                
+            for sehir, items in by_city.items():
+                # Tıpkı yüklenen Excel'deki gibi Şehir adını tek bir satıra başlık olarak yaz (Sütunlar sola kaysın)
+                failed_rows.append([sehir, "", "", "", ""])
+                for item in items:
+                    row = list(item.get("original_row", []))
+                    # Müşteri hatanın ne olduğunu da en sonda (sağda) görebilmeli
+                    padded_row = row + [""] * max(0, 5 - len(row))
+                    padded_row.append(item.get("last_error", ""))
+                    failed_rows.append(padded_row)
+                    
+            failed_df = pd.DataFrame(failed_rows)
+            fail_excel_path = os.path.join(ana_dizin, f"Basarisiz_Olanlar_{period}.xlsx")
+            failed_df.to_excel(fail_excel_path, index=False, header=False)
+            logger.info(f"Başarısız işlemler (Orijinal formatında) {fail_excel_path} dosyasına kaydedildi.")
+        except Exception as e:
+            logger.error(f"Başarısız işlemler Excel'e kaydedilemedi: {e}")
+
+    return {
+        "total": len(results),
+        "success": gercek_basarili_sayisi,
+        "failed": len(failed),
+        "audit_failed": audit_failed_count
+    }
 
 def main():
     parser = argparse.ArgumentParser(description="SGK Otomasyon")
     parser.add_argument("--excel", required=True, help="Path to the Excel file")
-    parser.add_argument("--period", required=True, help="Period (e.g., 2025-03)")
+    parser.add_argument("--period", required=True, help="Period (e.g., 2026-02)")
+    parser.add_argument("--output", required=False, default=None, help="Output directory path")
+    parser.add_argument("--headless", action="store_true", help="Run in headless mode")
     args = parser.parse_args()
-
-    logger = setup_logging()
     
-    logger.info(f"Starting execution for period: {args.period}")
-    logger.info(f"Using Excel file: {args.excel}")
-
-    # Parse Excel with pandas: columns are positional
-    # B=username_part1, C=username_part2, D=system_password, E=workplace_password
-    # Skip row 1 (city header row), data starts at row 2. (In pandas, skiprows=1 assumes row index 0 is skipped, making row 1 the header, so data starts at row 2)
-    try:
-        df = pd.read_excel(args.excel, header=None, skiprows=1)
-    except Exception as e:
-        logger.error(f"Failed to read Excel file: {e}")
-        sys.exit(1)
-        
-    results: List[Dict[str, Any]] = []
-
-    backoff_schedule = [5, 30, 120, 300]
-
-    for index, row in df.iterrows():
-        # Positional indices (0-indexed): B=1, C=2, D=3, E=4
-        if len(row) <= 4:
-            logger.warning(f"Skipping row {index + 2}: Not enough columns.")
-            continue
-            
-        username_part1 = str(row[1]).strip()
-        username_part2 = str(row[2]).strip()
-        system_password = str(row[3]).strip()
-        workplace_password = str(row[4]).strip()
-        
-        username_display = f"{username_part1}/{username_part2}"
-        
-        if pd.isna(row[1]) or not username_part1:
-            continue
-
-        logger.info(f"Processing account: {username_display}")
-        
-        status = "max_retry_exceeded"
-        last_error = ""
-        total_attempts = 0
-        success = False
-        
-        # Max 5 attempts
-        driver = browser.init_driver(HEADLESS)
-        
-        for attempt_num in range(1, 6):
-            total_attempts = attempt_num
-            logger.info(f"Account {username_display} - Attempt {attempt_num}/5")
-            
-            # Max 3 captcha retries per attempt
-            captcha_fails = 0
-            attempt_success = False
-            
-            while captcha_fails < 3:
-                result = browser.login(driver, username_part1, username_part2, system_password, workplace_password)
-                
-                if result == "success":
-                    status = "success"
-                    last_error = ""
-                    attempt_success = True
-                    success = True
-                    logger.info(f"Account {username_display} - Login successful!")
-                    break
-                    
-                elif result == "captcha_fail":
-                    captcha_fails += 1
-                    logger.warning(f"Account {username_display} - Captcha failed ({captcha_fails}/3)")
-                    last_error = "captcha_fail"
-                    # Retry captcha immediately without applying backoff
-                    continue
-                    
-                elif result == "site_error":
-                    logger.warning(f"Account {username_display} - Site error.")
-                    last_error = "site_error"
-                    break
-                    
-                elif result == "unknown_error":
-                    logger.error(f"Account {username_display} - Unknown error encountered.")
-                    last_error = "unknown_error"
-                    break
-
-            if success:
-                break
-                
-            # If we reached here without success, the attempt failed (either 3 captcha fails, site_error, or unknown_error)
-            if attempt_num < 5:
-                wait_time = backoff_schedule[attempt_num - 1]
-                logger.info(f"Account {username_display} - Entering backoff: waiting {wait_time} seconds before attempt {attempt_num + 1}")
-                time.sleep(wait_time)
-            else:
-                logger.error(f"Account {username_display} - Gave up after 5 failed attempts. Last error: {last_error}")
-                
-        driver.quit()
-
-        results.append({
-            "username": username_display,
-            "status": status,
-            "attempts": total_attempts,
-            "last_error": last_error
-        })
-        
-        if success:
-            # move to next account immediately
-            pass
-
-    # After all accounts processed, print a clear summary to console
-    print("\n--- Execution Summary ---")
-    print(f"Total accounts   : {len(results)}")
+    # CLI argümanı verildiyse onu kullan, verilmediyse config.HEADLESS değerini kullan.
+    is_headless = args.headless if args.headless else HEADLESS
     
-    successful_accounts = [r for r in results if r["status"] == "success"]
-    failed_accounts = [r for r in results if r["status"] != "success"]
-    
-    print(f"Successful       : {len(successful_accounts)}")
-    print(f"Failed           : {len(failed_accounts)}")
-    
-    if failed_accounts:
-        print("\nFailed Account Details:")
-        for r in failed_accounts:
-            print(f"  - {r['username']} (Reason: {r['last_error']}, Attempts: {r['attempts']})")
+    run_automation(args.excel, args.period, is_headless=is_headless, output_dir=args.output)
 
 if __name__ == "__main__":
     main()

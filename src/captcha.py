@@ -1,22 +1,38 @@
-import google.generativeai as genai
-from src.config import GEMINI_API_KEY
+import io
+import base64
+import torch
+import threading
+from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+from PIL import Image
+from src.config import MODEL_DIR
 
-genai.configure(api_key=GEMINI_API_KEY)
+processor = None
+model = None
+_model_lock = threading.Lock()
+
+def _load_model():
+    global processor, model
+    if model is None:
+        with _model_lock:
+            if model is None: # Double-checked locking
+                print("Model yükleniyor... (Lütfen bekleyin)")
+                processor = TrOCRProcessor.from_pretrained(MODEL_DIR)
+                model = VisionEncoderDecoderModel.from_pretrained(MODEL_DIR)
+                model.eval()
+                print("Model kullanıma hazır!")
 
 def solve(base64_image: str) -> str:
-    # Set up the model
-    # The prompt explicitly specifies gemini-1.5-flash
-    model = genai.GenerativeModel('gemini-1.5-flash')
+    _load_model() # Sadece ilk çağrıda yüklenir, sonraki çağrılarda direkt geçer
     
-    # We pass the image as a dictionary with mime_type and base64 data to Gemini
-    image_part = {
-        "mime_type": "image/png",
-        "data": base64_image
-    }
+    image_data = base64.b64decode(base64_image)
+    image_source = io.BytesIO(image_data)
+    image = Image.open(image_source).convert("RGB")
     
-    prompt = "This is a CAPTCHA image. Return only the characters you see, nothing else."
+    pixel_values = processor(image, return_tensors="pt").pixel_values
+    with torch.no_grad():
+        generated_ids = model.generate(
+            pixel_values, max_length=10, min_length=3, num_beams=4, early_stopping=True
+        )
     
-    response = model.generate_content([image_part, prompt])
-    
-    # Return the raw string response stripped of whitespace
-    return response.text.replace(" ", "").strip()
+    pred_text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
+    return pred_text.strip().replace(" ", "").upper()

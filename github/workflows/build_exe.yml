@@ -1,0 +1,35 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:  # Sadece biz manuel butona basarsak çalışacak
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout the repository
+      uses: actions/checkout@v3
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.10'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pyinstaller
+        pip install requests undetected-chromedriver selenium pandas openpyxl pillow opencv-python customtkinter python-dotenv pytesseract
+        # Eğer requirements.txt varsa üst satır yerine direkt sunu da kullanabilirsin:
+        # pip install -r requirements.txt
+
+    - name: Build the EXE
+      run: |
+        pyinstaller --noconfirm --noconsole --name "SGK_Otomasyon" src\main.py
+
+    - name: Upload EXE as Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: SGK_Otomasyon_Windows
+        path: dist/SGK_Otomasyon/*
