@@ -5,6 +5,8 @@ import glob
 import logging
 from typing import Literal
 
+_logger = logging.getLogger("sgk_otomasyon")
+
 import undetected_chromedriver as uc
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait, Select
@@ -12,7 +14,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from src import captcha
-from src.config import DOWNLOAD_DIR
+from src.config import DOWNLOAD_DIR, CHROMIUM_EXECUTABLE
 
 # --- ANALİZDEN GELEN KESİN SEÇİCİLER ---
 SEL_USER_PART1 = (By.ID, "kullaniciIlkKontrollerGiris_username")
@@ -31,6 +33,11 @@ SEL_DROPDOWN_END   = (By.ID, "tahakkukonaylanmisTahakkukDonemSecildi_hizmet_yil_
 def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
     """Tarayıcıyı başlatır ve indirme ayarlarını yapar."""
     options = uc.ChromeOptions()
+    
+    # Portable Chromium varsa onu kullan
+    if CHROMIUM_EXECUTABLE:
+        options.binary_location = CHROMIUM_EXECUTABLE
+
     options.add_argument("--disable-popup-blocking")
     prefs = {
         "download.default_directory": download_dir,
@@ -42,24 +49,31 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
         "profile.default_content_setting_values.popups": 1,
     }
     options.add_experimental_option("prefs", prefs)
-    driver = uc.Chrome(options=options, headless=headless, version_main=146)
+
+    if headless:
+        options.add_argument("--headless=new")
+        # Headless mod için gereksiz javascript evaluate hatalarını engelleyici ek argümanlar
+        options.add_argument("--disable-gpu")
+        options.add_argument("--disable-dev-shm-usage")
+        options.add_argument("--no-sandbox")
+
+    # Chrome sürümünü sabitlemiyoruz, müşterinin güncel Chrome'una göre driver'ı otomatik indirsin
+    # VEYA yanındaki portable Chromium'u kullansın
+    driver = uc.Chrome(
+        options=options, 
+        headless=False,
+        version_main=147,
+        browser_executable_path=CHROMIUM_EXECUTABLE
+    )
     return driver
 
 def _check_and_solve_waf(driver: uc.Chrome) -> bool:
-    """SGK'nın aşırı sorgularda fırlattığı WAF (Anti-Bot) ekranını kontrol eder ve çözer."""
+    """SGK'nın aşırı sorgularda fırlattığı WAF (Anti-Bot) ekranını kontrol eder."""
     source = driver.page_source.lower()
     if "human visitor" not in source and "support id" not in source:
         return False
         
-    print("\n" + "!"*50)
-    print("🛡️ SGK Anti-Bot (WAF) duvarı tespit edildi!")
-    print("⚠️ DİKKAT: 'CHAMPION_V2' yapay zeka modelimiz SADECE yeşil renkli SGK şifrelerine")
-    print("özel eğitilmiştir. Bu sayfadaki gri/siyah ve karmaşık formattaki resmi (DrBawP vb.)")
-    print("hayatında hiç görmediği için sürekli 'C2C' gibi ezber kelimeler sallayacaktır.")
-    print("👉 Lütfen açık olan tarayıcıdan WAF kodunu ELLE girip 'Submit' butonuna basın.")
-    input("✅ Sayfa açıldıktan sonra buraya gelip ENTER tuşuna basın... ")
-    print("!"*50 + "\n")
-    return True
+    raise Exception("WAF Hatası: SGK Anti-Bot duvarı tespit edildi.")
 
 def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error"]:
     try:
@@ -114,6 +128,23 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         cap_in_elem.clear()
         cap_in_elem.send_keys(sol)
 
+        # Headless modunda yeni sekmelerin patlamasını engellemek ve Popup Blocker uyarısını aşmak için mevcut sekmede açılmaya zorluyoruz
+        try:
+            driver.execute_script("""
+                window.open = function(url, name, specs) {
+                    return {
+                        closed: false,
+                        outerWidth: 1024,
+                        outerHeight: 768,
+                        focus: function() {},
+                        close: function() {}
+                    };
+                };
+                Array.from(document.forms).forEach(f => f.target = '_self');
+            """)
+        except Exception:
+            pass
+
         # Hızlıca Giriş Yap Butonuna tıkla
         submit_btn = driver.find_element(*SEL_SUBMIT_BTN)
         driver.execute_script("arguments[0].click();", submit_btn)
@@ -143,7 +174,7 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         
         final_source = driver.page_source.lower()
         
-        print(f"🤖 Modelin Tahmini: {sol}") # Çözdüğü kodu ekrana basalım
+        _logger.info(f"🤖 Modelin Tahmini: {sol}") # Çözdüğü kodu log basalım
         
         # ÖNCELİKLE HATA KONTROLLERİ YAPILMALI
         if "güvenlik anahtarı hatalıdır" in final_source or "güvenlik kodunu hatalı" in final_source:
@@ -158,13 +189,13 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
             
         # Eğer sayfa yüklenmediyse ve eski sayfada takılı kaldıysa form düğmesini arayıp anlayabiliriz
         if "id=\"kullaniciilkkontrollergiris_isyeri_sifre\"" in final_source:
-             print("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
+             _logger.warning("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
              return "captcha_fail"
 
         return "success"
 
     except Exception as e:
-        print(f"❌ Login Hatası: {e}")
+        _logger.error(f"❌ Login Hatası: {e}")
         if "WAF" in str(e):
             return "waf_error"
         return "unknown_error"
@@ -189,6 +220,17 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
     (Burası kullanıcının direktifine göre yeniden yazılacaktır)
     """
     try:
+        def wait_for_new_pdf(old_count: int, timeout: int = 30) -> bool:
+            start_time = time.time()
+            while time.time() - start_time < timeout:
+                pdfs = glob.glob(os.path.join(download_dir, "*.pdf"))
+                crdownloads = glob.glob(os.path.join(download_dir, "*.crdownload*"))
+                if len(pdfs) > old_count and len(crdownloads) == 0:
+                    time.sleep(1) # Dosyanın diske tam yazıldığından emin olmak için küçük pay
+                    return True
+                time.sleep(1)
+            return False
+
         # Frontend'den gelen periyot (örn: 2026-02) için 2 ay öncesi hesaplanıyor
         year, month = map(int, period.split('-'))
         month -= 2
@@ -204,7 +246,10 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         if len(driver.window_handles) > 1:
             driver.switch_to.window(driver.window_handles[-1])
             logger.info(f"[{username_display}] Yeni sekmeye geçildi.")
-            driver.maximize_window()
+            try:
+                driver.maximize_window()
+            except Exception:
+                pass
         else:
             logger.info(f"[{username_display}] Tek sekme bulundu.")
 
@@ -278,8 +323,15 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         try:
             asgari_pdf_btn = WebDriverWait(driver, 5).until(EC.element_to_be_clickable((By.ID, "asgariDestekHazirlaPdfOlustur_0")))
             logger.info(f"[{username_display}] 6661 Asgari Destek PDF belgesi indiriliyor...")
+            
+            old_pdf_count = len(glob.glob(os.path.join(download_dir, "*.pdf")))
             driver.execute_script("arguments[0].click();", asgari_pdf_btn)
-            time.sleep(4) # Ağ hızına göre indirme payı veriyoruz mecburen
+            
+            if wait_for_new_pdf(old_pdf_count, timeout=30):
+                logger.info(f"  [+] BAŞARILI: 6661 Asgari Destek başarıyla klasöre kaydedildi!")
+            else:
+                logger.warning(f"[{username_display}] Asgari Destek PDF'i indirilemedi veya zaman aşımına uğradı!")
+                
         except Exception:
             logger.warning(f"[{username_display}] 'Pdf Döküm Al' butonu çıkmadı! Bu hesaba ait {period_value} döneminde asgari destek kaydı yok sayılıyor.")
 
@@ -342,8 +394,16 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         try:
             mufredat_pdf_btn = WebDriverWait(driver, 10).until(EC.element_to_be_clickable((By.ID, "secimBelirle_mufredatKartiPdf")))
             logger.info(f"[{username_display}] Müfredat Kartı PDF belgesi indiriliyor...")
+            
+            old_pdf_count = len(glob.glob(os.path.join(download_dir, "*.pdf")))
             driver.execute_script("arguments[0].click();", mufredat_pdf_btn)
-            time.sleep(5) # İndirme için ağ süresi (Burası sonradan klasör içi kontrol mekanizmasına çevrilebilir)
+            
+            if wait_for_new_pdf(old_pdf_count, timeout=40):
+                logger.info(f"  [+] BAŞARILI: Müfredat Kartı başarıyla klasöre kaydedildi!")
+            else:
+                logger.error(f"[{username_display}] Müfredat Kartı PDF'i indirilemedi veya zaman aşımına uğradı!")
+                return "error"
+                
         except Exception:
             logger.error(f"[{username_display}] 'Müfredat PDF Döküm Al' butonu çıkmadı! Kayıt olmayabilir.")
             return "error"
@@ -352,8 +412,8 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
         return "success"
         
     except (TimeoutException, WebDriverException) as e:
-        print(f"WebDriver exception during download: {e}")
+        _logger.error(f"WebDriver exception during download: {e}")
         return "error"
     except Exception as e:
-        print(f"Unexpected exception during download: {e}")
+        _logger.error(f"Unexpected exception during download: {e}")
         return "error"

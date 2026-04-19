@@ -1,21 +1,25 @@
 import io
 import base64
 import torch
+import threading
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from PIL import Image
 from src.config import MODEL_DIR
 
 processor = None
 model = None
+_model_lock = threading.Lock()
 
 def _load_model():
     global processor, model
     if model is None:
-        print("Model yükleniyor... (Lütfen bekleyin)")
-        processor = TrOCRProcessor.from_pretrained(MODEL_DIR)
-        model = VisionEncoderDecoderModel.from_pretrained(MODEL_DIR)
-        model.eval()
-        print("Model kullanıma hazır!")
+        with _model_lock:
+            if model is None: # Double-checked locking
+                print("Model yükleniyor... (Lütfen bekleyin)")
+                processor = TrOCRProcessor.from_pretrained(MODEL_DIR)
+                model = VisionEncoderDecoderModel.from_pretrained(MODEL_DIR)
+                model.eval()
+                print("Model kullanıma hazır!")
 
 def solve(base64_image: str) -> str:
     _load_model() # Sadece ilk çağrıda yüklenir, sonraki çağrılarda direkt geçer
