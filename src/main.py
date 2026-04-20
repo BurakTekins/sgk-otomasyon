@@ -15,7 +15,6 @@ import threading
 
 from src.config import HEADLESS, DOWNLOAD_DIR
 from src import browser_isveren
-from src import browser as browser_ebildirge
 
 def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None):
     guncel_sehir = task_dict["sehir"]
@@ -119,77 +118,62 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                 return "captcha_fail"
 
             try:
-                # Önce İşveren sayfası
+                # Sadece İşveren sayfası
                 isveren_res = run_module(drv, browser_isveren, "İŞVEREN")
                 
-                # Başarılı ise aradaki sekmeleri/sayfaları sıfırlayıp E-Bildirge'ye geç
+                # E-Bildirge sistemine geçiş iptal edildi, sadece İşveren sonucuna göre işlem yap
                 if isveren_res in ("success", "no_data"):
-                    # E-Bildirge geçişi öncesi kısa mola
-                    time.sleep(2)
-                    ebildirge_res = run_module(drv, browser_ebildirge, "E-BİLDİRGE")
-                    
-                    if ebildirge_res in ("success", "no_data"):
-                        success = True
-                        if isveren_res == "no_data" and ebildirge_res == "no_data":
-                            status = "no_data"
-                            last_error = "Herhangi bir belge bulunamadı"
-                            logger.warning(f"[{username_display}] İki sistemde de belge bulunamadı, Hatalı listesine eklenecek.")
-                        else:
-                            status = "success"
-                            last_error = ""
-                            logger.info(f"[{username_display}] HER İKİ SİSTEM DE TAMAMLANDI. PDF'ler Taşınıyor...")
-                                
-                        # CRDOWNLOAD KONTROLÜ: Taşıma öncesinde inmesi devam eden dosya var mı emin ol
-                        wait_for_crdownload = 0
-                        while glob.glob(os.path.join(temp_dl_dir, "*.crdownload*")) and wait_for_crdownload < 15:
-                            logger.info(f"[{username_display}] .crdownload uzantılı inen dosyalar var, taşıma için bekleniyor...")
-                            time.sleep(1)
-                            wait_for_crdownload += 1
-
-                        pdf_files = glob.glob(os.path.join(temp_dl_dir, "*.pdf"))
-                        for pdf_file in pdf_files:
-                            dosya_adi = os.path.basename(pdf_file)
-                            
-                            # Sadece İndirilen Asgari Destek veya Asgari Ücret Destek belgelerini ortak klasöre koy
-                            if "AsgariDestek" in dosya_adi or "Asgari_Ucret_Destegi" in dosya_adi:
-                                yeni_ad = f"{mevcut_sube_adi}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else dosya_adi
-                                if file_move_lock: file_move_lock.acquire()
-                                try:
-                                    hedef = os.path.join(ortak_klasor, yeni_ad)
-                                    counter = 1
-                                    while os.path.exists(hedef):
-                                        yeni_ad_farkli = f"{mevcut_sube_adi}_{counter}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else f"{dosya_adi.replace('.pdf', '')}_{counter}.pdf"
-                                        hedef = os.path.join(ortak_klasor, yeni_ad_farkli)
-                                        counter += 1
-                                    shutil.move(pdf_file, hedef)
-                                finally:
-                                    if file_move_lock: file_move_lock.release()
-                            else:
-                                # MüfredatKartı, TahakkukFişi ve HizmetFişi gibi diğer TÜM evraklar BİZZAT firmanın kendi klasörüne gidecek
-                                hedef_dizin = sube_klasor if mevcut_sube_adi and mevcut_sube_adi != "nan" else ortak_klasor
-                                
-                                if file_move_lock: file_move_lock.acquire()
-                                try:
-                                    # Aynı isimde bir dosya varsa (örn: MufredatKarti.pdf), üzerine yazmak yerine yanına numara ekleyerek taşı
-                                    hedef = os.path.join(hedef_dizin, dosya_adi)
-                                    counter = 1
-                                    while os.path.exists(hedef):
-                                        gen_ad = f"{dosya_adi.replace('.pdf', '')}_{counter}.pdf"
-                                        hedef = os.path.join(hedef_dizin, gen_ad)
-                                        counter += 1
-                                    shutil.move(pdf_file, hedef)
-                                finally:
-                                    if file_move_lock: file_move_lock.release()
-                    
-                    elif ebildirge_res == "captcha_fail":
-                        last_error = "Birçok kez Captcha Hatası"
-                        status = "site_error"
-                    elif ebildirge_res in ("site_error", "unknown_error", "waf_error"):
-                        last_error = ebildirge_res
-                        if ebildirge_res == "waf_error": status = "waf_error"
+                    success = True
+                    if isveren_res == "no_data":
+                        status = "no_data"
+                        last_error = "İşveren sisteminde belge bulunamadı"
+                        logger.warning(f"[{username_display}] İşveren sisteminde belge bulunamadı, Hatalı listesine eklenecek.")
                     else:
-                        last_error = "download_failed"
-                        status = "download_error"
+                        status = "success"
+                        last_error = ""
+                        logger.info(f"[{username_display}] İŞVEREN SİSTEMİ TAMAMLANDI. PDF'ler Taşınıyor...")
+                            
+                    # CRDOWNLOAD KONTROLÜ: Taşıma öncesinde inmesi devam eden dosya var mı emin ol
+                    wait_for_crdownload = 0
+                    while glob.glob(os.path.join(temp_dl_dir, "*.crdownload*")) and wait_for_crdownload < 15:
+                        logger.info(f"[{username_display}] .crdownload uzantılı inen dosyalar var, taşıma için bekleniyor...")
+                        time.sleep(1)
+                        wait_for_crdownload += 1
+
+                    pdf_files = glob.glob(os.path.join(temp_dl_dir, "*.pdf"))
+                    for pdf_file in pdf_files:
+                        dosya_adi = os.path.basename(pdf_file)
+                        
+                        # Sadece İndirilen Asgari Destek veya Asgari Ücret Destek belgelerini ortak klasöre koy
+                        if "AsgariDestek" in dosya_adi or "Asgari_Ucret_Destegi" in dosya_adi:
+                            yeni_ad = f"{mevcut_sube_adi}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else dosya_adi
+                            if file_move_lock: file_move_lock.acquire()
+                            try:
+                                hedef = os.path.join(ortak_klasor, yeni_ad)
+                                counter = 1
+                                while os.path.exists(hedef):
+                                    yeni_ad_farkli = f"{mevcut_sube_adi}_{counter}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else f"{dosya_adi.replace('.pdf', '')}_{counter}.pdf"
+                                    hedef = os.path.join(ortak_klasor, yeni_ad_farkli)
+                                    counter += 1
+                                shutil.move(pdf_file, hedef)
+                            finally:
+                                if file_move_lock: file_move_lock.release()
+                        else:
+                            # MüfredatKartı, TahakkukFişi ve HizmetFişi gibi diğer TÜM evraklar BİZZAT firmanın kendi klasörüne gidecek
+                            hedef_dizin = sube_klasor if mevcut_sube_adi and mevcut_sube_adi != "nan" else ortak_klasor
+                            
+                            if file_move_lock: file_move_lock.acquire()
+                            try:
+                                # Aynı isimde bir dosya varsa (örn: MufredatKarti.pdf), üzerine yazmak yerine yanına numara ekleyerek taşı
+                                hedef = os.path.join(hedef_dizin, dosya_adi)
+                                counter = 1
+                                while os.path.exists(hedef):
+                                    gen_ad = f"{dosya_adi.replace('.pdf', '')}_{counter}.pdf"
+                                    hedef = os.path.join(hedef_dizin, gen_ad)
+                                    counter += 1
+                                shutil.move(pdf_file, hedef)
+                            finally:
+                                if file_move_lock: file_move_lock.release()
                 else:
                     if isveren_res == "captcha_fail":
                         last_error = "Birçok kez Captcha Hatası"
@@ -201,7 +185,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                         last_error = "download_failed"
                         status = "download_error"
             except Exception as e:
-                logger.error(f"İkili sistem çalıştırılırken hata: {e}")
+                logger.error(f"Sistem çalıştırılırken hata: {e}")
                 last_error = "unknown_error"
 
             if success: break
@@ -419,7 +403,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         "max_retry_exceeded": "5 Deneme Hakkı Tükendi",
         "captcha_fail": "Sürekli Captcha Hatası",
         "download_failed": "İndirme Zaman Aşımı",
-        "no_data": "İki sistemde de belge bulunamadı"
+        "no_data": "İşveren sisteminde belge bulunamadı"
     }
     
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
