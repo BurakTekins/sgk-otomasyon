@@ -262,105 +262,70 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
             logger.warning(f"[{username_display}] Herhangi bir tahakkuk tablosu bulunamadı.")
             return "no_data"
 
-        # Aracı işyeri dropdown kontrolü
-        araci_select_by_id = "tahakkukonaylanmisTahakkukDonemSecildi_isyeri_internetGosterimAraciNo"
-        araci_options_data = []
-        try:
-            araci_selects = driver.find_elements(By.ID, araci_select_by_id)
-            if araci_selects:
-                options = araci_selects[0].find_elements(By.TAG_NAME, "option")
-                araci_options_data = [(opt.get_attribute("value"), opt.text) for opt in options if opt.get_attribute("value") is not None]
-        except Exception:
-            pass
-
-        if not araci_options_data:
-            araci_options_data = [(None, "Varsayılan / Tek İşyeri")]
-        else:
-            logger.info(f"[{username_display}] {len(araci_options_data)} adet Aracı İşyeri bulundu. Sırayla indirilecek...")
-
-        for val, text in araci_options_data:
-            if val is not None:
-                logger.info(f"[{username_display}] Aracı İşyeri seçiliyor: {text}")
-                try:
-                    araci_selects = driver.find_elements(By.ID, araci_select_by_id)
-                    if araci_selects:
-                        sel = Select(araci_selects[0])
-                        sel.select_by_value(val)
-                        driver.execute_script("arguments[0].dispatchEvent(new Event('change'));", araci_selects[0])
-                        time.sleep(4)
-                        
-                        # dropdown'ı tetikledikten sonra belki de tekrar 'Getir'/'Bul' butonuna basmak gerekebilir
-                        bilgi_btn = driver.find_element(By.CSS_SELECTOR, "input[type='submit'], button[type='submit']")
-                        if bilgi_btn:
-                            driver.execute_script("arguments[0].click();", bilgi_btn)
-                            time.sleep(3)
-                except Exception as e:
-                    logger.warning(f"[{username_display}] Aracı işyeri seçilemedi ({text}): {e}")
-
-            # TD ve SHD linklerini bul (Şu anki tablo üzerinden)
-            all_links = driver.find_elements(By.XPATH, "//a[@onclick]")
-            td_links  = [l for l in all_links if "'TD'" in (l.get_attribute("onclick") or "")]
-            shd_links = [l for l in all_links if "'SHD'" in (l.get_attribute("onclick") or "")]
+        # TD ve SHD linklerini bul (Açılan varsayılan Ana İşyeri tablosu üzerinden)
+        all_links = driver.find_elements(By.XPATH, "//a[@onclick]")
+        td_links  = [l for l in all_links if "'TD'" in (l.get_attribute("onclick") or "")]
+        shd_links = [l for l in all_links if "'SHD'" in (l.get_attribute("onclick") or "")]
+        
+        total_files = len(td_links) + len(shd_links)
+        if total_files == 0:
+            logger.warning(f"[{username_display}] Ana İşyeri için TD veya SHD indirme bağlantısı mevcut değil.")
+            return "no_data"
             
-            total_files = len(td_links) + len(shd_links)
-            if total_files == 0:
-                logger.warning(f"[{username_display}] {text} için TD veya SHD indirme bağlantısı mevcut değil.")
-                continue
+        logger.info(f"[{username_display}] Ana İşyeri için Toplam {total_files} belge bulundu. İndirme başlıyor...")
+
+        # İndirme Kontrol ve Tekrar Döngüsü İçin Yardımcı Fonksiyon
+        def try_download_safely(link_elem, doc_type, current_idx) -> bool:
+            for attempt in range(1, 4): # Maksimum 3 kere aynı yıldıza tıklamayı dener
+                # 1. Hamle: Mevcut PDF ve İndirilen (Temp) dosya sayımlarını al
+                old_pdfs = len(glob.glob(os.path.join(download_dir, "*.pdf")))
                 
-            logger.info(f"[{username_display}] {text} için Toplam {total_files} belge bulundu. İndirme başlıyor...")
-
-            # İndirme Kontrol ve Tekrar Döngüsü İçin Yardımcı Fonksiyon
-            def try_download_safely(link_elem, doc_type, current_idx) -> bool:
-                for attempt in range(1, 4): # Maksimum 3 kere aynı yıldıza tıklamayı dener
-                    # 1. Hamle: Mevcut PDF ve İndirilen (Temp) dosya sayımlarını al
-                    old_pdfs = len(glob.glob(os.path.join(download_dir, "*.pdf")))
-                    
-                    try:
-                        driver.execute_script("arguments[0].click();", link_elem)
-                        logger.info(f"  -> [{doc_type}] ({current_idx}/{total_files}) Butonuna Tıklandı. Bekleniyor... (Deneme: {attempt}/3)")
-                    except Exception as e:
-                        logger.error(f"  -> Tıklanamadı! Hata: {e}")
-                    
-                    timeout = 30 # İndirme için max 30 saniye verilir
-                    start_t = time.time()
-                    is_downloaded = False
-                    
-                    while time.time() - start_t < timeout:
-                        current_pdfs = len(glob.glob(os.path.join(download_dir, "*.pdf")))
-                        crdownloads = glob.glob(os.path.join(download_dir, "*.crdownload*"))
-                        
-                        if current_pdfs > old_pdfs and len(crdownloads) == 0:
-                            is_downloaded = True
-                            break
-                        
-                        time.sleep(1)
-                    
-                    if is_downloaded:
-                        logger.info(f"  [+] BAŞARILI: {doc_type} başarıyla kaydedildi!")
-                        time.sleep(random.uniform(1.0, 2.0))
-                        return True
-                    else:
-                        logger.warning(f"  [!] BAŞARISIZ: Klasörde dosya görünmedi! İşlem tekrar deneniyor...")
-                        time.sleep(2)
+                try:
+                    driver.execute_script("arguments[0].click();", link_elem)
+                    logger.info(f"  -> [{doc_type}] ({current_idx}/{total_files}) Butonuna Tıklandı. Bekleniyor... (Deneme: {attempt}/3)")
+                except Exception as e:
+                    logger.error(f"  -> Tıklanamadı! Hata: {e}")
                 
-                logger.error(f"  [X] KRİTİK HATA: {doc_type} belgesi 3 kere tıklama denenmesine rağmen indirilemedi!")
-                return False
+                timeout = 30 # İndirme için max 30 saniye verilir
+                start_t = time.time()
+                is_downloaded = False
+                
+                while time.time() - start_t < timeout:
+                    current_pdfs = len(glob.glob(os.path.join(download_dir, "*.pdf")))
+                    crdownloads = glob.glob(os.path.join(download_dir, "*.crdownload*"))
+                    
+                    if current_pdfs > old_pdfs and len(crdownloads) == 0:
+                        is_downloaded = True
+                        break
+                    
+                    time.sleep(1)
+                
+                if is_downloaded:
+                    logger.info(f"  [+] BAŞARILI: {doc_type} başarıyla kaydedildi!")
+                    time.sleep(random.uniform(1.0, 2.0))
+                    return True
+                else:
+                    logger.warning(f"  [!] BAŞARISIZ: Klasörde dosya görünmedi! İşlem tekrar deneniyor...")
+                    time.sleep(2)
+            
+            logger.error(f"  [X] KRİTİK HATA: {doc_type} belgesi 3 kere tıklama denenmesine rağmen indirilemedi!")
+            return False
 
-            # Linkleri Sırayla İndir
-            current_idx = 1
-            for link in td_links:
-                success = try_download_safely(link, "TD Belgesi", current_idx)
-                if not success:
-                    return "error"
-                current_idx += 1
+        # Linkleri Sırayla İndir
+        current_idx = 1
+        for link in td_links:
+            success = try_download_safely(link, "TD Belgesi", current_idx)
+            if not success:
+                return "error"
+            current_idx += 1
 
-            for link in shd_links:
-                success = try_download_safely(link, "SHD Belgesi", current_idx)
-                if not success:
-                    return "error"
-                current_idx += 1
+        for link in shd_links:
+            success = try_download_safely(link, "SHD Belgesi", current_idx)
+            if not success:
+                return "error"
+            current_idx += 1
 
-            logger.info(f"[{username_display}] {text} İçin Tüm ({total_files}) Belgeler Eksiksiz İndirildi!")
+        logger.info(f"[{username_display}] Giriş Yapılan Ana İşyeri İçin Tüm ({total_files}) Belgeler Eksiksiz İndirildi!")
 
         return "success"
     except TimeoutException:
