@@ -167,6 +167,18 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         # Giriş Yap butonuna bastıktan sonra karşımıza Anti-Bot WAF (Human Visitor) ekranı da çıkabilir
         # Bu durumda hemen onu çözüp ilerlemesini sağlamalıyız
         _check_and_solve_waf(driver)
+
+        # "İşlem Devam Ediyor Lütfen Bekleyiniz!" gri loading overlayini DOM'dan gizleyelim
+        # Bazen SGK ekranında bu popup hata vermesine rağmen takılı kalıyor.
+        try:
+            driver.execute_script("""
+                var el = Array.from(document.querySelectorAll('*')).find(e => e.textContent && e.textContent.includes('İşlem Devam Ediyor Lütfen Bekleyiniz!'));
+                if (el) { el.style.display = 'none'; }
+                var overlays = document.documentElement.querySelectorAll('.ui-widget-overlay, .loading, #pleasewait');
+                overlays.forEach(function(e){ e.style.display = 'none'; });
+            """)
+        except Exception:
+            pass
         
         # SGK sistemi "Güvenlik Kodunu Hatalı Girdiniz!" gibi hataları bazen popup (alert) olarak verir.
         try:
@@ -214,9 +226,28 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
 
 def wait_for_ajax_and_load(driver: uc.Chrome, timeout=10):
     """Sayfadaki Javascript ve AJAX işlemlerinin tamamen bitmesini saniyelik bekler."""
-    WebDriverWait(driver, timeout).until(
-        lambda d: d.execute_script("return document.readyState") == "complete"
-    )
+    
+    # Ekranda hala "İşlem Devam Ediyor Lütfen Bekleyiniz!" kutusu varsa onu Javascript ile gizleyelim (SGK Bug Fix)
+    try:
+        driver.execute_script("""
+            var el = Array.from(document.querySelectorAll('*')).find(e => e.textContent && e.textContent.includes('İşlem Devam Ediyor Lütfen Bekleyiniz!'));
+            if (el) { el.style.display = 'none'; }
+            var overlays = document.documentElement.querySelectorAll('.ui-widget-overlay, .loading, #pleasewait');
+            overlays.forEach(function(e){ e.style.display = 'none'; });
+            
+            var xpath = "//div[contains(text(), 'İşlem Devam Ediyor')]";
+            var match = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+            if(match) match.style.display = 'none';
+        """)
+    except Exception:
+        pass
+
+    try:
+        WebDriverWait(driver, timeout).until(
+            lambda d: d.execute_script("return document.readyState") == "complete"
+        )
+    except Exception:
+        pass
     # SGK özelinde jQuery varsa onun bitmesini de bekle
     try:
         WebDriverWait(driver, timeout).until(
