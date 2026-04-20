@@ -80,6 +80,17 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
             if stop_event and stop_event.is_set(): break
             if not ensure_driver_alive(): break
             
+            # Her denemeden önce, eski başarısız indirmelerden kalan kalıntıları temizle (Çift dosyaları önler)
+            try:
+                for f_name in os.listdir(temp_dl_dir):
+                    f_path = os.path.join(temp_dl_dir, f_name)
+                    if os.path.isfile(f_path):
+                        os.remove(f_path)
+                    elif os.path.isdir(f_path):
+                        shutil.rmtree(f_path)
+            except Exception as e:
+                pass
+
             try: 
                 drv.delete_all_cookies()
                 drv.execute_script("window.localStorage.clear(); window.sessionStorage.clear();")
