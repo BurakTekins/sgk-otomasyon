@@ -5,6 +5,8 @@ import sys
 import subprocess
 import time
 import random
+import heapq
+from collections import defaultdict
 from datetime import datetime
 from typing import Dict, Any, List
 
@@ -348,6 +350,55 @@ def setup_logging() -> logging.Logger:
 
     return logger
 
+def reorder_tasks_with_max_heap(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Aynı firmaya/kullanıcıya ait şifreleri üst üste denememek ve WAF/Spam banını 
+    engellemek için listeyi en başa frekansı en yüksek eleman gelecek şekilde harmanlar."""
+    if not tasks:
+        return []
+    
+    # 1. Gruplama: Sadece Ana Kullanıcı Adına (B sütunu / user1) göre yapıyoruz
+    user_tasks = defaultdict(list)
+    for t in tasks:
+        uniq_key = t['user1']  # C sütununu karıştırmıyoruz, ana filtre B sütunu!
+        user_tasks[uniq_key].append(t)
+        
+    # 2. Max Heap (Python'un min heap mantığıyla çalışması için adeti eksi yapıyoruz)
+    heap = []
+    for key, task_list in user_tasks.items():
+        heapq.heappush(heap, (-len(task_list), key))
+        
+    safe_tasks = []
+    waiting_count = 0
+    waiting_key = None
+    
+    # 3. Ana Döngü
+    while heap:
+        neg_count, current_key = heapq.heappop(heap)
+        count = -neg_count
+        
+        # Bu gruptan 1 adet görev alıp güvenli listeye ekliyoruz
+        current_task = user_tasks[current_key].pop(0)
+        safe_tasks.append(current_task)
+        
+        # Eğer önceki turdan kuyrukta bekleyen (cooldown) bir firma varsa onu heap'e sokalım (artık eklenebilir durumda)
+        if waiting_count > 0:
+            heapq.heappush(heap, (-waiting_count, waiting_key))
+            
+        # Elimizden 1 adet görev çıktığı için sayısı 1 azaltılır
+        count -= 1
+        
+        # Şimdi işlem yaptığımız firmayı 1 tur beklemeye (cooldown'a) alalım ki üst üste gelmesin
+        waiting_key = current_key
+        waiting_count = count
+        
+    # Matematiksel olarak %100 harmanlanamayan (birbiri içine sığmayan) dosyalar kuyruk boşaldıktan sonra sona yığılır
+    while waiting_count > 0:
+        current_task = user_tasks[waiting_key].pop(0)
+        safe_tasks.append(current_task)
+        waiting_count -= 1
+        
+    return safe_tasks
+
 def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = None, stop_event: threading.Event = None, is_headless: bool = True, output_dir: str = None, progress_callback=None, error_callback=None):
     if stop_event is None:
         stop_event = threading.Event()
@@ -433,6 +484,9 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             "original_row": row.values.tolist(),
             "muhur_yolu": muhur_yolu
         })
+
+    # WAF Bank/Spam riskini aza indirmek üzere, aynı firmanın şifreleri tek sıra işlememesin diye harmanlama:
+    tasks = reorder_tasks_with_max_heap(tasks)
 
     logger.info(f"Hafızaya alınan toplam görev sayısı: {len(tasks)} (Daha önce başarıyla tamamlanıp atlanan: {skipped_count})")
     
