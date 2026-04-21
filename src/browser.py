@@ -38,7 +38,11 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
     # Portable Chromium varsa onu kullan
     if CHROMIUM_EXECUTABLE:
         options.binary_location = CHROMIUM_EXECUTABLE
-        
+
+    from src.config import TOR_EXECUTABLE
+    if os.path.exists(TOR_EXECUTABLE):
+        options.add_argument("--proxy-server=socks5://localhost:9050")
+
     options.add_argument("--disable-popup-blocking")
     prefs = {
         "download.default_directory": abs_download_dir,
@@ -89,6 +93,14 @@ def _check_and_solve_waf(driver: uc.Chrome) -> bool:
 
 def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error"]:
     try:
+        # IP / Tor kontrolü yapıp loga basıyoruz
+        if not is_captcha_retry:
+            try:
+                driver.get("https://api.ipify.org")
+                _logger.info(f"🌐 Mevcut Tarayıcı (Tor) IP Adresi: {driver.find_element(By.TAG_NAME, 'body').text}")
+            except:
+                pass
+
         if not is_captcha_retry:
             driver.get("https://ebildirge.sgk.gov.tr/EBildirgeV2")
             time.sleep(1)

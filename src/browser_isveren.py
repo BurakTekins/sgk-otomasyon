@@ -40,6 +40,10 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
     if CHROMIUM_EXECUTABLE:
         options.binary_location = CHROMIUM_EXECUTABLE
 
+    from src.config import TOR_EXECUTABLE
+    if os.path.exists(TOR_EXECUTABLE):
+        options.add_argument("--proxy-server=socks5://localhost:9050")
+
     options.add_argument("--disable-popup-blocking")
     prefs = {
         "download.default_directory": abs_download_dir,
