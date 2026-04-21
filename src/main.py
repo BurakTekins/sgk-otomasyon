@@ -289,7 +289,29 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                         error_callback(msg)
                     if stop_event:
                         stop_event.set()
-                        
+
+    # Anlık Canlı Kayıt (Spam / WAF Takibi için)
+    tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}.txt")
+    if file_move_lock:
+        with file_move_lock:
+            try:
+                simdi = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
+                if status == "success":
+                    durum = "✅ Başarılı"
+                elif status == "no_data":
+                    durum = "✅ Belge Yok"
+                elif status == "waf_error":
+                    durum = "❌ WAF Hatası"
+                elif status == "stopped":
+                    durum = "❌ Durduruldu"
+                else:
+                    durum = f"❌ {last_error}" if last_error else "❌ Hata"
+                    
+                with open(tracking_file, "a", encoding="utf-8") as f:
+                    f.write(f"[{simdi}] B_Sütunu: {username_part1.ljust(15)} | C_Sütunu: {username_part2.ljust(5)} | Durum: {durum}\n")
+            except Exception:
+                pass
+
     return {
         "username": username_display,
         "status": status,
