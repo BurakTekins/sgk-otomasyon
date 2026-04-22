@@ -31,10 +31,10 @@ def start_tor(logger=None):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL
         )
-        time.sleep(10)  # Tor bağlantı kurana kadar biraz daha fazla bekle
+        time.sleep(10)  # Tor bağlantı kurana kadar bekle (5 saniyede yetişemeyip ERR_PROXY_CONNECTION_FAILED verebiliyor)
         if tor_process.poll() is not None:
             if logger:
-                logger.error("Tor başlatılırken hemen kapandı! Proxy çalışmıyor olabilir.")
+                logger.error("Tor başlatılırken hemen kapandı! Proxy çalışmıyor olabilir (Port 9050 takılı kalmış olabilir).")
         else:
             if logger:
                 logger.info("Tor başlatıldı.")
@@ -45,12 +45,22 @@ def start_tor(logger=None):
 def stop_tor(logger=None):
     global tor_process
     if tor_process:
-        tor_process.terminate()
+        try:
+            tor_process.terminate()
+            tor_process.wait(timeout=3)
+        except:
+            tor_process.kill()
         tor_process = None
         if logger:
             logger.info("Tor durduruldu.")
+            
+    # Açık kalan "zombi" Tor süreçleri 9050 portunu işgal edemesin diye işletim sistemine temizlik emri verelim
+    try:
+        os.system("killall -9 tor 2>/dev/null")
+    except:
+        pass
 
-def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None):
+def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None, tracking_file=None):
     if stop_event and stop_event.is_set():
         return {
             "username": f"[{task_dict['sehir']}-{task_dict['sube']}] {task_dict['user1']}/{task_dict['user2']}",
@@ -71,6 +81,8 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
     system_password = task_dict["sys_pass"]
     workplace_password = task_dict["work_pass"]
     username_display = f"[{guncel_sehir}-{mevcut_sube_adi}] {username_part1}/{username_part2}"
+
+    task_start_time = datetime.now()
 
     ortak_klasor = os.path.join(ana_dizin, guncel_sehir, "6661 ASGARİ ÜCRET DESTEĞİ")
     sube_klasor = os.path.join(ana_dizin, guncel_sehir, mevcut_sube_adi)
@@ -120,6 +132,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
     total_attempts = 0
     success = False
     backoff_schedule = [5, 10, 15, 30]
+    current_ip = "Bilinmiyor"
 
     try:
         for attempt_num in range(1, 6):
@@ -140,6 +153,17 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
             try: 
                 drv.delete_all_cookies()
                 drv.execute_script("window.localStorage.clear(); window.sessionStorage.clear();")
+            except: pass
+
+            current_ip = "Bilinmiyor"
+            try:
+                drv.get("https://api.ipify.org")
+                import re
+                src = drv.page_source
+                matches = re.findall(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", src)
+                if matches:
+                    current_ip = matches[0]
+                    logger.info(f"[{username_display}] 🌐 Mevcut Tarayıcı (Tor) IP Adresi: {current_ip}")
             except: pass
 
             total_attempts = attempt_num
@@ -290,27 +314,51 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                     if stop_event:
                         stop_event.set()
 
-    # Anlık Canlı Kayıt (Spam / WAF Takibi için)
-    tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}.txt")
+    # Anlık Canlı Kayıt (Spam / WAF Takibi için, Süre ölçümü ile)
+    import openpyxl
+    if tracking_file is None:
+        tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}_1.xlsx")
+
     if file_move_lock:
         with file_move_lock:
             try:
-                simdi = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
-                if status == "success":
-                    durum = "✅ Başarılı"
-                elif status == "no_data":
-                    durum = "✅ Belge Yok"
-                elif status == "waf_error":
-                    durum = "❌ WAF Hatası"
-                elif status == "stopped":
-                    durum = "❌ Durduruldu"
+                task_end_time = datetime.now()
+                diff_sec = (task_end_time - task_start_time).total_seconds()
+                mins, secs = divmod(int(diff_sec), 60)
+                gecen_sure = f"{mins}dk {secs}sn"
+
+                baslangic_str = task_start_time.strftime("%d-%m-%Y %H:%M:%S")
+                bitis_str = task_end_time.strftime("%d-%m-%Y %H:%M:%S")
+
+                if status == "success": durum = "✅ Başarılı"
+                elif status == "no_data": durum = "✅ Belge Yok"
+                elif status == "waf_error": durum = "❌ WAF Hatası"
+                elif status == "stopped": durum = "❌ Durduruldu"
+                else: durum = f"❌ {last_error}" if last_error else "❌ Hata"
+                
+                if os.path.exists(tracking_file):
+                    wb = openpyxl.load_workbook(tracking_file)
+                    ws = wb.active
                 else:
-                    durum = f"❌ {last_error}" if last_error else "❌ Hata"
+                    wb = openpyxl.Workbook()
+                    ws = wb.active
+                    ws.append(["Başlangıç Zamanı", "Bitiş Zamanı", "Geçen Süre", "B_Sütunu", "C_Sütunu", "IP Adresi", "Durum"])
+                
+                ws.append([baslangic_str, bitis_str, gecen_sure, username_part1, username_part2, current_ip, durum])
+                
+                # Sütun genişliklerini ayarla (opsiyonel ama daha iyi görünüm için)
+                for col in ["A", "B", "C", "D", "E", "F", "G"]:
+                    ws.column_dimensions[col].width = 20
                     
-                with open(tracking_file, "a", encoding="utf-8") as f:
-                    f.write(f"[{simdi}] B_Sütunu: {username_part1.ljust(15)} | C_Sütunu: {username_part2.ljust(5)} | Durum: {durum}\n")
-            except Exception:
-                pass
+                wb.save(tracking_file)
+            except Exception as e:
+                logger.error(f"Excel Log Hatası: {e}")
+
+    # ===== Her işlem (firma) sonrasında IP adresini sıfırlama işlemi =====
+    if not (stop_event and stop_event.is_set()):
+        logger.info(f"[{username_display}] İşlem bitti. Yeni firma için Tor IP adresi yenileniyor (5sn)...")
+        stop_tor(logger=None)
+        start_tor(logger=None)
 
     return {
         "username": username_display,
@@ -531,9 +579,15 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         "download_failed": "İndirme Zaman Aşımı",
         "no_data": "İki sistemde de belge bulunamadı"
     }
+
+    # Kullanıcı her başlattığında üzerine yazmak yerine Canli_Islem_Kaydi_1.xlsx benzeri kayıt isimleri oluşturalım
+    tracking_counter = 1
+    while os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}_{tracking_counter}.xlsx")):
+        tracking_counter += 1
+    tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}_{tracking_counter}.xlsx")
     
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        futures = {executor.submit(process_single_task, t, ana_dizin, period, stop_event, is_headless, logger, visible_lock, file_move_lock, error_state, error_callback): t for t in tasks}
+        futures = {executor.submit(process_single_task, t, ana_dizin, period, stop_event, is_headless, logger, visible_lock, file_move_lock, error_state, error_callback, tracking_file): t for t in tasks}
         completed_count = 0
         total_count = len(tasks)
         success_so_far = 0

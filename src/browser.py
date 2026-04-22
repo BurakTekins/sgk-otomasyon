@@ -92,15 +92,23 @@ def _check_and_solve_waf(driver: uc.Chrome) -> bool:
     raise Exception("WAF Hatası: SGK Anti-Bot duvarı tespit edildi.")
 
 def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error"]:
-    try:
-        # IP / Tor kontrolü yapıp loga basıyoruz
-        if not is_captcha_retry:
-            try:
-                driver.get("https://api.ipify.org")
-                _logger.info(f"🌐 Mevcut Tarayıcı (Tor) IP Adresi: {driver.find_element(By.TAG_NAME, 'body').text}")
-            except:
-                pass
+    
+    # Captcha kayıt mekanizması için context değişkenleri
+    captcha_data = {"img_path": None, "csv_path": None, "img_name": None, "sol": None}
+    from src.config import BASE_DIR
+    import base64
+    
+    def _finish(res_val):
+        # Eger captcha çözülüp dosyaya kaydedilmişse:
+        if captcha_data["img_path"] and os.path.exists(captcha_data["img_path"]):
+            if res_val == "success":
+                os.remove(captcha_data["img_path"])
+            else:
+                with open(captcha_data["csv_path"], "a", encoding="utf-8") as f:
+                    f.write(f"{captcha_data['img_name']},{captcha_data['sol']}\n")
+        return res_val
 
+    try:
         if not is_captcha_retry:
             driver.get("https://ebildirge.sgk.gov.tr/EBildirgeV2")
             time.sleep(1)
@@ -139,9 +147,31 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
 
         # Ana Captcha'yı yakala, çöz ve doldur
         captcha_img = driver.find_element(*SEL_CAPTCHA_IMG)
-        sol = captcha.solve(captcha_img.screenshot_as_base64)
+        b64_img = captcha_img.screenshot_as_base64
+        sol = captcha.solve(b64_img)
+        
+        # --- CAPTCHA KAYIT (TRAINING) MEKANİZMASI BAŞLANGICI ---
+        failed_dir = os.path.join(BASE_DIR, "failed_captchas")
+        os.makedirs(failed_dir, exist_ok=True)
+        csv_path = os.path.join(failed_dir, "labels.csv")
+        if not os.path.exists(csv_path):
+            with open(csv_path, "w", encoding="utf-8") as f:
+                f.write("filename,prediction\n")
+                
+        img_name = f"captcha_{int(time.time()*1000)}.png"
+        img_path = os.path.join(failed_dir, img_name)
+        
+        if sol:
+            with open(img_path, "wb") as fh:
+                fh.write(base64.b64decode(b64_img))
+            captcha_data["img_path"] = img_path
+            captcha_data["csv_path"] = csv_path
+            captcha_data["img_name"] = img_name
+            captcha_data["sol"] = sol
+        # --- CAPTCHA KAYIT (TRAINING) MEKANİZMASI SONU ---
+
         if not sol:
-            return "captcha_fail"
+            return _finish("captcha_fail")
 
         # Captcha cevabını aldıktan sonra belirtildiği gibi 1 saniye bekletiyoruz
         time.sleep(1)
@@ -184,9 +214,9 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
             alert_text = alert.text.lower()
             alert.accept() # Alert'i kapat
             if "güvenlik" in alert_text or "kod" in alert_text or "captcha" in alert_text:
-                return "captcha_fail"
+                return _finish("captcha_fail")
             elif "hata" in alert_text or "yanlış" in alert_text or "şifre" in alert_text:
-                return "site_error"
+                return _finish("site_error")
         except:
             pass # Herhangi bir alert yoksa problem yok, kaynağa bakmaya geç.
         
@@ -200,27 +230,27 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         
         # ÖNCELİKLE HATA KONTROLLERİ YAPILMALI
         if "güvenlik anahtarı hatalıdır" in final_source or "güvenlik kodunu hatalı" in final_source:
-            return "captcha_fail"
+            return _finish("captcha_fail")
         
         if "hatalı" in final_source or "yanlış" in final_source or "bulunamadı" in final_source or "sistemde hata" in final_source:
-            return "site_error"
+            return _finish("site_error")
 
         # BAŞARI KONTROLLERİ (Sayfada kesinlikle bu metinler olmalı)
         if any(x in final_source for x in ["hoşgeldiniz", "çıkış", "işyeri bilgileri", "anasayfa", "onaylanmış belgeler", "tahakkuk"]):
-            return "success"
+            return _finish("success")
             
         # Eğer sayfa yüklenmediyse ve eski sayfada takılı kaldıysa form düğmesini arayıp anlayabiliriz
         if "id=\"kullaniciilkkontrollergiris_isyeri_sifre\"" in final_source:
              _logger.warning("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
-             return "captcha_fail"
+             return _finish("captcha_fail")
 
-        return "success"
+        return _finish("success")
 
     except Exception as e:
         _logger.error(f"❌ Login Hatası: {e}")
         if "WAF" in str(e):
-            return "waf_error"
-        return "unknown_error"
+            return _finish("waf_error")
+        return _finish("unknown_error")
 
 def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str, download_dir: str = DOWNLOAD_DIR) -> Literal["success", "no_data", "error"]:
     """
