@@ -39,10 +39,6 @@ def init_driver(headless: bool, download_dir: str = DOWNLOAD_DIR) -> uc.Chrome:
     if CHROMIUM_EXECUTABLE:
         options.binary_location = CHROMIUM_EXECUTABLE
 
-    from src.config import TOR_EXECUTABLE
-    if os.path.exists(TOR_EXECUTABLE):
-        options.add_argument("--proxy-server=socks5://localhost:9050")
-
     options.add_argument("--disable-popup-blocking")
     prefs = {
         "download.default_directory": abs_download_dir,
@@ -91,7 +87,7 @@ def _check_and_solve_waf(driver: uc.Chrome) -> bool:
     # Eğer WAF varsa sistemi kilitletmek yerine doğrudan hata fırlat!
     raise Exception("WAF Hatası: SGK Anti-Bot duvarı tespit edildi.")
 
-def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error"]:
+def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error", "browser_crash"]:
     
     # Captcha kayıt mekanizması için context değişkenleri
     captcha_data = {"img_path": None, "csv_path": None, "img_name": None, "sol": None}
@@ -250,6 +246,8 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         _logger.error(f"❌ Login Hatası: {e}")
         if "WAF" in str(e):
             return _finish("waf_error")
+        if "no such window" in str(e) or "web view not found" in str(e) or "target window already closed" in str(e):
+            return _finish("browser_crash")
         return _finish("unknown_error")
 
 def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str, download_dir: str = DOWNLOAD_DIR) -> Literal["success", "no_data", "error"]:
