@@ -3,6 +3,7 @@ import random
 import os
 import glob
 import logging
+import shutil
 from typing import Literal
 
 _logger = logging.getLogger("sgk_otomasyon")
@@ -88,6 +89,22 @@ def _check_and_solve_waf(driver: uc.Chrome) -> bool:
     raise Exception("WAF Hatası: SGK Anti-Bot duvarı tespit edildi.")
 
 def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error", "browser_crash"]:
+    
+    # Captcha kayıt mekanizması için context değişkenleri
+    captcha_data = {"img_path": None, "csv_path": None, "img_name": None, "sol": None}
+    from src.config import BASE_DIR
+    import base64
+    
+    def _finish(res_val):
+        # Eger captcha çözülüp dosyaya kaydedilmişse:
+        if captcha_data["img_path"] and os.path.exists(captcha_data["img_path"]):
+            if res_val == "success":
+                os.remove(captcha_data["img_path"])
+            else:
+                with open(captcha_data["csv_path"], "a", encoding="utf-8") as f:
+                    f.write(f"{captcha_data['img_name']},{captcha_data['sol']}\n")
+        return res_val
+
     try:
         # Eğer görünmeyen başka bir sekme kaldıysa ilk sekmeye geri dön
         if len(driver.window_handles) > 0:
@@ -98,28 +115,33 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
             time.sleep(2)
             _check_and_solve_waf(driver)
         else:
-            # Captcha retry durumunda genelde sayfa zaten açıktır, ama şifre kısımları vs doludur veya yenilenmiştir
+            # Captcha hatası sonrası sayfayı yenilemiyoruz, sadece captcha'yı yeniliyoruz.
             try:
                 alert = driver.switch_to.alert
                 alert.dismiss()
             except Exception:
                 pass
-            driver.refresh()
-            time.sleep(1)
+            try:
+                refresh_btn = driver.find_element(*SEL_CAPTCHA_REFRESH)
+                driver.execute_script("arguments[0].click();", refresh_btn)
+                time.sleep(1)
+            except Exception:
+                pass
 
         wait = WebDriverWait(driver, 5)
         
         # İşveren sisteminde Captcha hatası sonrası tüm kutular temizlendiği için
         # her denemede tüm bilgileri tekrar giriyoruz.
-        u1_elem = wait.until(EC.presence_of_element_located(SEL_USER_PART1))
-        u1_elem.clear()
-        u1_elem.send_keys(str(username_part1))
+        if not is_captcha_retry:
+            u1_elem = wait.until(EC.presence_of_element_located(SEL_USER_PART1))
+            u1_elem.clear()
+            u1_elem.send_keys(str(username_part1))
+            
+            u2_elem = driver.find_element(*SEL_USER_PART2)
+            u2_elem.clear()
+            u2_elem.send_keys(str(username_part2))
         
-        u2_elem = driver.find_element(*SEL_USER_PART2)
-        u2_elem.clear()
-        u2_elem.send_keys(str(username_part2))
-        
-        sys_pass_elem = driver.find_element(*SEL_SYS_PASS)
+        sys_pass_elem = wait.until(EC.presence_of_element_located(SEL_SYS_PASS))
         sys_pass_elem.clear()
         sys_pass_elem.send_keys(str(system_password))
         
@@ -129,9 +151,31 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
 
         # Ana Captcha'yı yakala, çöz ve doldur
         captcha_img = driver.find_element(*SEL_CAPTCHA_IMG)
-        sol = captcha.solve(captcha_img.screenshot_as_base64)
+        b64_img = captcha_img.screenshot_as_base64
+        sol = captcha.solve(b64_img)
+        
+        # --- CAPTCHA KAYIT (TRAINING) MEKANİZMASI BAŞLANGICI ---
+        failed_dir = os.path.join(BASE_DIR, "failed_captchas")
+        os.makedirs(failed_dir, exist_ok=True)
+        csv_path = os.path.join(failed_dir, "labels.csv")
+        if not os.path.exists(csv_path):
+            with open(csv_path, "w", encoding="utf-8") as f:
+                f.write("filename,prediction\n")
+                
+        img_name = f"captcha_{int(time.time()*1000)}.png"
+        img_path = os.path.join(failed_dir, img_name)
+        
+        if sol:
+            with open(img_path, "wb") as fh:
+                fh.write(base64.b64decode(b64_img))
+            captcha_data["img_path"] = img_path
+            captcha_data["csv_path"] = csv_path
+            captcha_data["img_name"] = img_name
+            captcha_data["sol"] = sol
+        # --- CAPTCHA KAYIT (TRAINING) MEKANİZMASI SONU ---
+
         if not sol:
-            return "captcha_fail"
+            return _finish("captcha_fail")
 
         # Captcha cevabını aldıktan sonra belirtildiği gibi 1 saniye bekletiyoruz
         time.sleep(1)
@@ -174,9 +218,9 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
             alert_text = alert.text.lower()
             alert.accept() # Alert'i kapat
             if "güvenlik" in alert_text or "kod" in alert_text or "captcha" in alert_text:
-                return "captcha_fail"
+                return _finish("captcha_fail")
             elif "hata" in alert_text or "yanlış" in alert_text or "şifre" in alert_text:
-                return "site_error"
+                return _finish("site_error")
         except:
             pass # Herhangi bir alert yoksa problem yok, kaynağa bakmaya geç.
         
@@ -190,21 +234,21 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         
         # ÖNCELİKLE HATA KONTROLLERİ YAPILMALI
         if "güvenlik anahtarı hatalıdır" in final_source or "güvenlik kodunu hatalı" in final_source:
-            return "captcha_fail"
+            return _finish("captcha_fail")
         
         if "hatalı" in final_source or "yanlış" in final_source or "bulunamadı" in final_source or "sistemde hata" in final_source:
-            return "site_error"
+            return _finish("site_error")
 
         # BAŞARI KONTROLLERİ (Sayfada kesinlikle bu metinler olmalı)
         if any(x in final_source for x in ["hoşgeldiniz", "çıkış", "işyeri bilgileri", "anasayfa", "onaylanmış belgeler", "tahakkuk"]):
-            return "success"
+            return _finish("success")
             
         # Eğer sayfa yüklenmediyse ve eski sayfada takılı kaldıysa form düğmesini arayıp anlayabiliriz
         if "id=\"kullaniciilkkontrollergiris_isyeri_sifre\"" in final_source:
              _logger.warning("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
-             return "captcha_fail"
+             return _finish("captcha_fail")
 
-        return "success"
+        return _finish("success")
 
     except Exception as e:
         _logger.error(f"❌ Login Hatası: {e}")
@@ -227,12 +271,13 @@ def wait_for_ajax_and_load(driver: uc.Chrome, timeout=10):
     except Exception:
         pass
 
-def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str, download_dir: str = DOWNLOAD_DIR) -> Literal["success", "no_data", "error"]:
+def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str, download_dir: str = DOWNLOAD_DIR) -> Literal["success", "no_data", "error", "pdf_icerik_uyumsuz"]:
     """
     [İŞVEREN SİSTEMİ VERSİYONU]
     Login sonrası hedeflenen yere gider ve belgeleri indirir.
     (Burası kullanıcının direktifine göre yeniden yazılacaktır)
     """
+    asgari_hata_var = False
     try:
         def wait_for_new_pdf(old_count: int, timeout: int = 30) -> bool:
             start_time = time.time()
@@ -341,14 +386,73 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
             old_pdf_count = len(glob.glob(os.path.join(download_dir, "*.pdf")))
             driver.execute_script("arguments[0].click();", asgari_pdf_btn)
             
+            # --------- SIFIR HATA PDF İÇERİK KONTROLÜ (YIL VE AY TEYİDİ) BAŞLANGICI ---------
             if wait_for_new_pdf(old_pdf_count, timeout=30):
-                logger.info(f"  [+] BAŞARILI: 6661 Asgari Destek başarıyla klasöre kaydedildi!")
+                logger.info(f"  [+] BAŞARILI: 6661 Asgari Destek başarıyla klasöre kaydedildi! İçerik doğrulaması başlatılıyor...")
+
+                target_y_str = str(year)
+                target_m_str = f"{month:02d}"
+                logger.info(f"[{username_display}] PDF içinde kesin eşleşme aranıyor: Yıl={target_y_str}, Ay={target_m_str}")
+
+                pdf_listesi = glob.glob(os.path.join(download_dir, "*.pdf"))
+                asgari_pdfler = [f for f in pdf_listesi if "Asgari" in os.path.basename(f) or "asgari" in os.path.basename(f).lower()]
+                
+                if asgari_pdfler:
+                    son_inen_pdf = max(asgari_pdfler, key=os.path.getmtime)
+                    bulundu = False
+
+                    try:
+                        import pdfplumber
+                        import re
+
+                        with pdfplumber.open(son_inen_pdf) as pdf:
+                            for page in pdf.pages:
+                                # YÖNTEM 1: Yapısal Tablo Analizi
+                                tables = page.extract_tables()
+                                for table in tables:
+                                    for row in table:
+                                        row_clean = [str(cell).strip() for cell in row if cell is not None and str(cell).strip() != ""]
+                                        # Yıl Index 1'de, Ay Index 2'de olmak zorunda. Tahsilat Tarihi (Index 5) okunmaz.
+                                        if len(row_clean) >= 3:
+                                            if row_clean[1] == target_y_str and row_clean[2] == target_m_str:
+                                                bulundu = True
+                                                break
+                                    if bulundu: break
+                                
+                                # YÖNTEM 2: Emniyet Sibobu (Tablo okunamazsa satır başından Regex)
+                                if not bulundu:
+                                    text = page.extract_text()
+                                    if text:
+                                        # ^ işareti regex'te "satırın başlangıcı" demektir. 
+                                        pattern = re.compile(rf"^\s*\d+\s+{target_y_str}\s+{target_m_str}\b")
+                                        for line in text.split('\n'):
+                                            if pattern.search(line):
+                                                bulundu = True
+                                                break
+                                if bulundu: break
+
+                        if not bulundu:
+                            logger.warning(f"[{username_display}] ❌ DİKKAT: PDF'te {target_y_str}/{target_m_str} eşleşmedi! Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
+                            supheli_dir = os.path.join(os.path.dirname(download_dir), "SUPHELI_PDFLER")
+                            os.makedirs(supheli_dir, exist_ok=True)
+                            yeni_ad = f"HATA_{target_y_str}_{target_m_str}_{os.path.basename(son_inen_pdf)}"
+                            shutil.move(son_inen_pdf, os.path.join(supheli_dir, yeni_ad))
+                            asgari_hata_var = True
+                        else:
+                            logger.info(f"[{username_display}] ✅ PDF İÇERİĞİ TEYİT EDİLDİ: {target_y_str}/{target_m_str} dönemi belgede mevcut.")
+
+                    except ImportError:
+                        logger.error(f"[{username_display}] KRİTİK EKSİK: 'pdfplumber' kurulu değil! İçerik doğrulanamadı.")
+                        asgari_hata_var = True
+                    except Exception as e:
+                        logger.error(f"[{username_display}] PDF analiz edilemedi: {e}.")
+                        asgari_hata_var = True
             else:
                 logger.warning(f"[{username_display}] Asgari Destek PDF'i indirilemedi veya zaman aşımına uğradı!")
+            # --------- SIFIR HATA PDF İÇERİK KONTROLÜ (YIL VE AY TEYİDİ) SONU ---------
                 
         except Exception:
             logger.warning(f"[{username_display}] 'Pdf Döküm Al' butonu çıkmadı! Bu hesaba ait {period_value} döneminde asgari destek kaydı yok sayılıyor.")
-
         # Seçim Kutusu'nu tekrar 1 (Müfredat) olarak seç
         try:
             secim_elem = wait.until(EC.presence_of_element_located((By.ID, "secim")))
@@ -426,6 +530,10 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
             driver.switch_to.window(driver.window_handles[0])
         except Exception:
             pass
+
+        if asgari_hata_var:
+            logger.warning(f"[{username_display}] İşlem bitti ama Asgari Destek sorunlu olduğu için hatalı sayılacak.")
+            return "pdf_icerik_uyumsuz"
 
         return "success"
         

@@ -20,7 +20,7 @@ from src.config import HEADLESS, DOWNLOAD_DIR
 from src import browser_isveren
 from src import browser as browser_ebildirge
 
-def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None, tracking_file=None):
+def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, target_module, target_system_name, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None, tracking_file=None):
     if stop_event and stop_event.is_set():
         return {
             "username": f"[{task_dict['sehir']}-{task_dict['sube']}] {task_dict['user1']}/{task_dict['user2']}",
@@ -50,10 +50,10 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
     if mevcut_sube_adi and mevcut_sube_adi != "nan":
         os.makedirs(sube_klasor, exist_ok=True)
 
-    temp_dl_dir = os.path.join(ana_dizin, "temp", f"dl_{guncel_sehir}_{mevcut_sube_adi.replace('/', '_')}_{username_part1}")
+    temp_dl_dir = os.path.join(ana_dizin, "temp", f"dl_{target_system_name}_{guncel_sehir}_{mevcut_sube_adi.replace('/', '_')}_{username_part1}")
     os.makedirs(temp_dl_dir, exist_ok=True)
 
-    logger.info(f"--- Görev Başlatılıyor: {username_display} ---")
+    logger.info(f"--- Görev Başlatılıyor ({target_system_name}): {username_display} ---")
 
     task_is_headless = True
     if is_headless:
@@ -106,7 +106,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
 
             def run_module(driver_instance, mod, label):
                 fails = 0
-                while fails < 3:
+                while fails < 5:
                     if stop_event and stop_event.is_set(): 
                         return "stopped"
                         
@@ -127,28 +127,29 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                 return "captcha_fail"
 
             try:
-                ebildirge_res = run_module(drv, browser_ebildirge, "E-BİLDİRGE")
+                # Modül dışarıdan parametre olarak alınıyor (E-Bildirge veya İşveren)
+                islem_res = run_module(drv, target_module, target_system_name)
                 
-                if ebildirge_res == "browser_crash":
-                    logger.warning(f"[{username_display}] Tarayıcı çöktü (no such window), yeniden başlatılıp aynı firma deneniyor...")
+                if islem_res == "browser_crash":
+                    logger.warning(f"[{username_display}] Tarayıcı çöktü, yeniden başlatılıp aynı firma deneniyor...")
                     try: drv.quit()
                     except: pass
                     drv = None
                     if ensure_driver_alive():
-                        ebildirge_res = run_module(drv, browser_ebildirge, "E-BİLDİRGE")
+                        islem_res = run_module(drv, target_module, target_system_name)
                     else:
-                        ebildirge_res = "unknown_error"
+                        islem_res = "unknown_error"
 
-                if ebildirge_res in ("success", "no_data"):
+                if islem_res in ("success", "no_data"):
                     success = True
-                    if ebildirge_res == "no_data":
+                    if islem_res == "no_data":
                         status = "no_data"
                         last_error = "Belge bulunamadı"
-                        logger.warning(f"[{username_display}] E-Bildirge sisteminde belge bulunamadı, Hatalı listesine eklenecek.")
+                        logger.warning(f"[{username_display}] {target_system_name} sisteminde belge bulunamadı, Hatalı listesine eklenecek.")
                     else:
                         status = "success"
                         last_error = ""
-                        logger.info(f"[{username_display}] E-BİLDİRGE TAMAMLANDI. PDF'ler Taşınıyor...")
+                        logger.info(f"[{username_display}] {target_system_name} TAMAMLANDI. PDF'ler Taşınıyor...")
                             
                     wait_for_crdownload = 0
                     while glob.glob(os.path.join(temp_dl_dir, "*.crdownload*")) and wait_for_crdownload < 15:
@@ -186,12 +187,12 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                             finally:
                                 if file_move_lock: file_move_lock.release()
                 
-                elif ebildirge_res == "captcha_fail":
+                elif islem_res == "captcha_fail":
                     last_error = "Birçok kez Captcha Hatası"
                     status = "site_error"
-                elif ebildirge_res in ("site_error", "unknown_error", "waf_error"):
-                    last_error = ebildirge_res
-                    if ebildirge_res == "waf_error": status = "waf_error"
+                elif islem_res in ("site_error", "unknown_error", "waf_error", "pdf_icerik_uyumsuz"):
+                    last_error = islem_res
+                    if islem_res == "waf_error": status = "waf_error"
                 else:
                     last_error = "download_failed"
                     status = "download_error"
@@ -234,7 +235,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
             elif last_error in ("site_error", "unknown_error", "max_retry_exceeded", "download_failed"):
                 error_state["consecutive_fails"] += 1
                 error_state["consecutive_waf"] = 0
-                if error_state["consecutive_fails"] >= 5:
+                if error_state["consecutive_fails"] >= 20:
                     msg = "Üst üste 5 sunucu hatası alındı, sistem durduruluyor!"
                     logger.critical(msg)
                     if error_callback: error_callback(msg)
@@ -242,7 +243,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
 
     import openpyxl
     if tracking_file is None:
-        tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}_1.xlsx")
+        tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{target_system_name}_{period}_1.xlsx")
 
     durum_raporu = ""
     if status == "success": durum_raporu = "✅ Başarılı"
@@ -251,7 +252,6 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
     elif status == "stopped": durum_raporu = "❌ Durduruldu"
     else: durum_raporu = f"❌ {last_error}" if last_error else "❌ Hata"
 
-    # Eğer lock yoksa bile dosyaya yazabilmek için basit bir try-finally kuruyoruz.
     try:
         if file_move_lock: file_move_lock.acquire()
         
@@ -268,10 +268,10 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
         else:
             wb = openpyxl.Workbook()
             ws = wb.active
-            ws.append(["Başlangıç Zamanı", "Bitiş Zamanı", "Geçen Süre", "B_Sütunu", "C_Sütunu", "IP Adresi", "Durum"])
+            ws.append(["Sistem", "Başlangıç Zamanı", "Bitiş Zamanı", "Geçen Süre", "B_Sütunu", "C_Sütunu", "IP Adresi", "Durum"])
         
-        ws.append([baslangic_str, bitis_str, gecen_sure, username_part1, username_part2, current_ip, durum_raporu])
-        for col in ["A", "B", "C", "D", "E", "F", "G"]: ws.column_dimensions[col].width = 20
+        ws.append([target_system_name, baslangic_str, bitis_str, gecen_sure, username_part1, username_part2, current_ip, durum_raporu])
+        for col in ["A", "B", "C", "D", "E", "F", "G", "H"]: ws.column_dimensions[col].width = 20
         wb.save(tracking_file)
     except Exception as e:
         logger.error(f"Excel Log Hatası: {e}")
@@ -282,9 +282,9 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
         if status == "success":
             logger.info(f"[{username_display}] İşlem bitti (Durum: {durum_raporu}). Yeni firmaya geçiliyor...")
         elif status == "no_data":
-            logger.warning(f"[{username_display}] GİRİŞ BAŞARILI ANCAK BELGE BULUNAMADI ({durum_raporu}). Sistem bu firmayı atlıyor ve Hatalılar listesine ekliyor...")
+            logger.warning(f"[{username_display}] GİRİŞ BAŞARILI ANCAK BELGE BULUNAMADI ({durum_raporu}). Sistem bu firmayı atlıyor...")
         else:
-            logger.warning(f"[{username_display}] GİRİŞ YAPILAMADI ({durum_raporu}). Sistem bu firmayı atlıyor ve Hatalılar listesine ekliyor...")
+            logger.warning(f"[{username_display}] GİRİŞ YAPILAMADI ({durum_raporu}). Sistem bu firmayı atlıyor...")
 
     return {
         "username": username_display,
@@ -294,39 +294,34 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
         "muhur_yolu": task_dict.get("muhur_yolu"),
         "sehir": guncel_sehir,
         "sube": mevcut_sube_adi,
-        "user1": username_part1
+        "user1": username_part1,
+        "system_name": target_system_name
     }
 
 def setup_logging() -> logging.Logger:
     import sys
     from datetime import timedelta
     
-    # 1. EXE UYUMU: Çalışan dosyanın gerçek konumunu bul
     if getattr(sys, 'frozen', False):
-        # Uygulama .exe olarak çalışıyorsa, exe'nin yanına "logs" açar
         base_dir = os.path.dirname(sys.executable)
     else:
-        # Geliştirici ortamındaysa (script), src klasörünün bir üstüne açar
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     log_dir = os.path.join(base_dir, "logs")
     os.makedirs(log_dir, exist_ok=True)
 
-    # 2. RETENTION (TEMİZLİK) MEKANİZMASI: 60 günden eski logları sil (Disk şişmesin)
     try:
         otuz_gun_once = datetime.now() - timedelta(days=60)
         for root, dirs, files in os.walk(log_dir):
             for file in files:
                 if file.startswith("sgk_") and file.endswith(".log"):
                     dosya_yolu = os.path.join(root, file)
-                    # Dosyanın oluşturulma/değiştirilme tarihine bak
                     dosya_zamani = datetime.fromtimestamp(os.path.getctime(dosya_yolu))
                     if dosya_zamani < otuz_gun_once:
                         os.remove(dosya_yolu)
     except Exception:
-        pass # Temizlikte oluşacak geçici bir izin hatası ana sistemi durdurmasın
+        pass 
 
-    # 3. GÜNLÜK LOG DOSYASI OLUŞTURMA
     date_str = datetime.now().strftime("%Y%m%d")
     log_file = os.path.join(log_dir, f"sgk_{date_str}.log")
 
@@ -335,7 +330,6 @@ def setup_logging() -> logging.Logger:
 
     if not logger.handlers:
         file_handler = logging.FileHandler(log_file, encoding='utf-8')
-        # Formatın içine satır numarası ve fonksiyon adı da ekleyebilirsin ama bu hali temiz
         file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
         logger.addHandler(file_handler)
 
@@ -344,24 +338,6 @@ def setup_logging() -> logging.Logger:
         logger.addHandler(console_handler)
 
     return logger
-
-
-    if not tasks:
-        return []
-    
-    user_tasks = defaultdict(list)
-    for t in tasks:
-        user_tasks[t['user1']].append(t)
-        
-    # Her grubun eleman sayısına (listedeki şifre sayısına) göre küçükten büyüğe sıralama
-    sorted_groups = sorted(user_tasks.values(), key=lambda x: len(x))
-    
-    # Sıralanan grupları tek bir liste halinde sırayla birleştirmek
-    waf_test_tasks = []
-    for group in sorted_groups:
-        waf_test_tasks.extend(group)
-        
-    return waf_test_tasks
 
 def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = None, stop_event: threading.Event = None, is_headless: bool = True, output_dir: str = None, progress_callback=None, error_callback=None):
     if stop_event is None:
@@ -384,90 +360,20 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             error_callback(f"Excel dosyası okunamadı (Hata: {e})")
         return
 
-    results: List[Dict[str, Any]] = []
-    
-    tasks = []
-    guncel_sehir = "Bilinmeyen_Sehir"
     from src.config import BASE_DIR
     ana_dizin = output_dir if output_dir else str(BASE_DIR)
 
     checkpoints_dir = os.path.join(ana_dizin, "checkpoints")
     os.makedirs(checkpoints_dir, exist_ok=True)
 
-    skipped_count = 0
-    for index, row in df.iterrows():
-        if len(row) <= 4:
-            logger.warning(f"Excel satır {index + 2} atlanıyor: Eksik veya hatalı veri (Yeterli sütun yok).")
-            continue
-
-        mevcut_sube_adi = str(row[0]).strip()
-        if mevcut_sube_adi.endswith('.0'): mevcut_sube_adi = mevcut_sube_adi[:-2]
-
-        if (not str(row[1]).strip() or str(row[1]).strip() == "nan") and (mevcut_sube_adi and mevcut_sube_adi != "nan"):
-            guncel_sehir = mevcut_sube_adi
-            logger.info(f"==> Yeni Şehir Tespit Edildi: {guncel_sehir}")
-            continue
-
-        username_part1    = str(row[1]).strip()
-        username_part2    = str(row[2]).strip()
-        system_password   = str(row[3]).strip()
-        workplace_password = str(row[4]).strip()
-
-        if username_part1.endswith('.0'): username_part1 = username_part1[:-2]
-        if username_part2.endswith('.0'): username_part2 = username_part2[:-2]
-        if system_password.endswith('.0'): system_password = system_password[:-2]
-        if workplace_password.endswith('.0'): workplace_password = workplace_password[:-2]
-
-        if not username_part1 or username_part1 == "nan":
-             continue
-
-        ortak_klasor = os.path.join(ana_dizin, guncel_sehir, "6661 ASGARİ ÜCRET DESTEĞİ")
-        sube_klasor = os.path.join(ana_dizin, guncel_sehir, mevcut_sube_adi)
+    tracking_counter = 1
+    while os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")) or \
+          os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")):
+        tracking_counter += 1
         
-        safe_sehir = str(guncel_sehir).replace('/', '_').replace('\\', '_')
-        safe_sube = str(mevcut_sube_adi).replace('/', '_').replace('\\', '_')
-        muhur_yolu = os.path.join(checkpoints_dir, f"tamamlandi_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
+    tracking_file_ebildirge = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")
+    tracking_file_isveren = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")
 
-        # Atlama (Checkpoint) Mantığı
-        if os.path.exists(muhur_yolu):
-            logger.info(f"[{guncel_sehir}-{mevcut_sube_adi}] Zaten tamamlanmış, atlanıyor...")
-            skipped_count += 1
-            continue
-
-        tasks.append({
-            "sehir": guncel_sehir,
-            "sube": mevcut_sube_adi,
-            "user1": username_part1,
-            "user2": username_part2,
-            "sys_pass": system_password,
-            "work_pass": workplace_password,
-            "original_row": row.values.tolist(),
-            "muhur_yolu": muhur_yolu
-        })
-
-    logger.info(f"Hafızaya alınan toplam görev sayısı: {len(tasks)} (Daha önce başarıyla tamamlanıp atlanan: {skipped_count})")
-    
-    if len(tasks) == 0:
-        logger.info("Tüm liste zaten başarıyla tamamlanmış veya liste boş! Çıkılıyor.")
-        if progress_callback:
-            progress_callback(0, 0, skipped_count, 0)
-        return {"total": skipped_count, "success": skipped_count, "failed": 0, "audit_failed": 0}
-    
-    from datetime import timedelta
-    
-    BACKOFF_SCHEDULE = [1800, 3600, 7200] 
-    groups = {}
-    for t in tasks:
-        u1 = t["user1"]
-        if u1 not in groups:
-            groups[u1] = {
-                "tasks": [],
-                "current_idx": 0,
-                "backoff_level": 0,
-                "available_at": datetime.now()
-            }
-        groups[u1]["tasks"].append(t)
-        
     error_state = {"consecutive_fails": 0, "consecutive_waf": 0, "lock": threading.Lock()}
     file_move_lock = threading.Lock()
     
@@ -478,133 +384,274 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         "max_retry_exceeded": "5 Deneme Hakkı Tükendi",
         "captcha_fail": "Sürekli Captcha Hatası",
         "download_failed": "İndirme Zaman Aşımı",
-        "no_data": "İki sistemde de belge bulunamadı"
+        "no_data": "Sistemde belge bulunamadı",
+        "pdf_icerik_uyumsuz": "PDF İçi Hata: Yanlış Dönem"
     }
 
-    tracking_counter = 1
-    while os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}_{tracking_counter}.xlsx")):
-        tracking_counter += 1
-    tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{period}_{tracking_counter}.xlsx")
+    # İki turun da sonuçlarını havuzda tutacağız
+    all_results_ebildirge = {}
+    all_results_isveren = {}
     
     completed_count = 0
-    total_count = len(tasks)
     success_so_far = 0
     fail_so_far = 0
 
-    if progress_callback:
-        progress_callback(completed_count, total_count, success_so_far, fail_so_far)
-
-    while True:
+    # ================= TUR SİSTEMİ BAŞLANGICI =================
+    for tur in [1, 2]:
         if stop_event.is_set():
             break
-            
-        now = datetime.now()
-        
-        musait = [g for g in groups.values() 
-                  if g["available_at"] <= now and g["current_idx"] < len(g["tasks"])]
-        
-        if not musait:
-            bekleyen = [g for g in groups.values() if g["current_idx"] < len(g["tasks"])]
-            if not bekleyen:
-                break
-            en_yakin = min(bekleyen, key=lambda x: x["available_at"])
-            bekleme = (en_yakin["available_at"] - datetime.now()).total_seconds()
-            if bekleme > 0:
-                logger.info(f"Tüm şifreler süreli beklemeye (WAF) alındı. En yakın {bekleme:.0f} saniye sonra açılacak. Uyku moduna geçiliyor...")
-                time.sleep(min(bekleme, 30))
-            continue
 
-        grup = max(musait, key=lambda x: len(x["tasks"]) - x["current_idx"])
-        task = grup["tasks"][grup["current_idx"]]
-        
-        try:
-            res = process_single_task(
-                task_dict=task, 
-                ana_dizin=ana_dizin, 
-                period=period, 
-                stop_event=stop_event, 
-                is_headless=is_headless, 
-                logger=logger, 
-                visible_lock=None, 
-                file_move_lock=file_move_lock, 
-                error_state=error_state, 
-                error_callback=error_callback, 
-                tracking_file=tracking_file
-            )
-            results.append(res)
+        logger.info(f"========== {tur}. TUR BAŞLIYOR ==========")
+        if tur == 2:
+            logger.info("1. Turda başarısız olan hesaplar toplanıyor ve İKİNCİ BİR ŞANS için sisteme sokuluyor...")
+
+        tasks_ebildirge = []
+        tasks_isveren = []
+        guncel_sehir = "Bilinmeyen_Sehir"
+        skipped_count_ebildirge = 0
+        skipped_count_isveren = 0
+
+        for index, row in df.iterrows():
+            if len(row) <= 4:
+                continue
+
+            mevcut_sube_adi = str(row[0]).strip()
+            if mevcut_sube_adi.endswith('.0'): mevcut_sube_adi = mevcut_sube_adi[:-2]
+
+            if (not str(row[1]).strip() or str(row[1]).strip() == "nan") and (mevcut_sube_adi and mevcut_sube_adi != "nan"):
+                guncel_sehir = mevcut_sube_adi
+                continue
+
+            username_part1    = str(row[1]).strip()
+            username_part2    = str(row[2]).strip()
+            system_password   = str(row[3]).strip()
+            workplace_password = str(row[4]).strip()
+
+            if username_part1.endswith('.0'): username_part1 = username_part1[:-2]
+            if username_part2.endswith('.0'): username_part2 = username_part2[:-2]
+            if system_password.endswith('.0'): system_password = system_password[:-2]
+            if workplace_password.endswith('.0'): workplace_password = workplace_password[:-2]
+
+            if not username_part1 or username_part1 == "nan":
+                 continue
+
+            safe_sehir = str(guncel_sehir).replace('/', '_').replace('\\', '_')
+            safe_sube = str(mevcut_sube_adi).replace('/', '_').replace('\\', '_')
             
-            if res["status"] in ("success", "no_data"):
-                grup["current_idx"] += 1
-                grup["backoff_level"] = 0
-            elif res["status"] == "waf_error":
-                bekleme_saniye = BACKOFF_SCHEDULE[grup["backoff_level"]]
-                grup["available_at"] = datetime.now() + timedelta(seconds=bekleme_saniye)
-                grup["backoff_level"] = min(grup["backoff_level"] + 1, 3)
-                logger.warning(f"[{res['username']}] WAF nedeniyle beklemeye (cooldown) alındı: {bekleme_saniye//60} dakika.")
+            # Çift Mühür Sistemi (1. Turda başarılı olanlar 2. Turda otomatik atlanacak)
+            muhur_yolu_ebildirge = os.path.join(checkpoints_dir, f"tamamlandi_ebildirge_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
+            muhur_yolu_isveren = os.path.join(checkpoints_dir, f"tamamlandi_isveren_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
+
+            ortak_dict = {
+                "sehir": guncel_sehir,
+                "sube": mevcut_sube_adi,
+                "user1": username_part1,
+                "user2": username_part2,
+                "sys_pass": system_password,
+                "work_pass": workplace_password,
+                "original_row": row.values.tolist()
+            }
+
+            if os.path.exists(muhur_yolu_ebildirge):
+                skipped_count_ebildirge += 1
             else:
-                grup["current_idx"] += 1
-                
-            if res["last_error"] in error_labels_map:
-                res["last_error"] = error_labels_map[res["last_error"]]
+                t_eb = ortak_dict.copy()
+                t_eb["muhur_yolu"] = muhur_yolu_ebildirge
+                tasks_ebildirge.append(t_eb)
 
-            if res["status"] != "waf_error":
-                completed_count += 1
-                if res["status"] == "success":
-                    success_so_far += 1
-                else:
-                    fail_so_far += 1
+            if os.path.exists(muhur_yolu_isveren):
+                skipped_count_isveren += 1
+            else:
+                t_is = ortak_dict.copy()
+                t_is["muhur_yolu"] = muhur_yolu_isveren
+                tasks_isveren.append(t_is)
+
+        if tur == 1:
+            total_count = len(tasks_ebildirge) + len(tasks_isveren)
+            logger.info(f"Hafızaya alınan E-Bildirge görev sayısı: {len(tasks_ebildirge)} (Atlanan: {skipped_count_ebildirge})")
+            logger.info(f"Hafızaya alınan İşveren görev sayısı: {len(tasks_isveren)} (Atlanan: {skipped_count_isveren})")
+        else:
+            logger.info(f"2. Tura kalan E-Bildirge görev sayısı: {len(tasks_ebildirge)}")
+            logger.info(f"2. Tura kalan İşveren görev sayısı: {len(tasks_isveren)}")
+        
+        if len(tasks_ebildirge) == 0 and len(tasks_isveren) == 0:
+            if tur == 1:
+                logger.info("Tüm listeler (E-Bildirge ve İşveren) zaten başarıyla tamamlanmış veya liste boş! Çıkılıyor.")
+            else:
+                logger.info("2. Tura gerek kalmadı, 1. Turda her şey eksiksiz tamamlandı!")
+            break
+        
+        # İstenen ceza süreleri: 30 dk, 60 dk, 120 dk
+        BACKOFF_SCHEDULE = [3600, 4000, 7200] 
+        
+        groups_ebildirge = {}
+        for t in tasks_ebildirge:
+            u1 = t["user1"]
+            if u1 not in groups_ebildirge:
+                groups_ebildirge[u1] = {"tasks": [], "current_idx": 0, "backoff_level": 0, "available_at": datetime.now()}
+            groups_ebildirge[u1]["tasks"].append(t)
+
+        groups_isveren = {}
+        for t in tasks_isveren:
+            u1 = t["user1"]
+            if u1 not in groups_isveren:
+                groups_isveren[u1] = {"tasks": [], "current_idx": 0, "backoff_level": 0, "available_at": datetime.now()}
+            groups_isveren[u1]["tasks"].append(t)
+
+        if progress_callback and tur == 1:
+            progress_callback(completed_count, total_count, success_so_far, fail_so_far)
+
+        # --- ANA ASENKRON DÖNGÜ (TUR İÇİ) ---
+        while True:
+            if stop_event.is_set():
+                break
+                
+            now = datetime.now()
+            
+            musait_ebildirge = [g for g in groups_ebildirge.values() if g["available_at"] <= now and g["current_idx"] < len(g["tasks"])]
+            
+            grup = None
+            hedef_modul = None
+            hedef_sistem_adi = ""
+            hedef_tracking_file = ""
+            
+            if musait_ebildirge:
+                grup = max(musait_ebildirge, key=lambda x: len(x["tasks"]) - x["current_idx"])
+                hedef_modul = browser_ebildirge
+                hedef_sistem_adi = "E-BİLDİRGE"
+                hedef_tracking_file = tracking_file_ebildirge
+                
+            else:
+                musait_isveren = [g for g in groups_isveren.values() if g["available_at"] <= now and g["current_idx"] < len(g["tasks"])]
+                
+                if musait_isveren:
+                    grup = max(musait_isveren, key=lambda x: len(x["tasks"]) - x["current_idx"])
+                    hedef_modul = browser_isveren
+                    hedef_sistem_adi = "İŞVEREN"
+                    hedef_tracking_file = tracking_file_isveren
                     
+                else:
+                    bekleyen_eb = [g for g in groups_ebildirge.values() if g["current_idx"] < len(g["tasks"])]
+                    bekleyen_isv = [g for g in groups_isveren.values() if g["current_idx"] < len(g["tasks"])]
+                    bekleyen_tumu = bekleyen_eb + bekleyen_isv
+                    
+                    if not bekleyen_tumu:
+                        break # Bu turun kuyrukları sıfırlandı
+                        
+                    en_yakin = min(bekleyen_tumu, key=lambda x: x["available_at"])
+                    bekleme = (en_yakin["available_at"] - datetime.now()).total_seconds()
+                    
+                    if bekleme > 0:
+                        logger.info(f"[{tur}. TUR] Tüm şifreler süreli beklemeye (WAF) alındı. En yakın {bekleme:.0f} saniye sonra açılacak. Uyku moduna geçiliyor...")
+                        time.sleep(min(bekleme, 30))
+                    continue
+
+            task = grup["tasks"][grup["current_idx"]]
+            
+            try:
+                res = process_single_task(
+                    task_dict=task, 
+                    ana_dizin=ana_dizin, 
+                    period=period, 
+                    stop_event=stop_event, 
+                    is_headless=is_headless, 
+                    logger=logger, 
+                    target_module=hedef_modul,
+                    target_system_name=hedef_sistem_adi,
+                    visible_lock=None, 
+                    file_move_lock=file_move_lock, 
+                    error_state=error_state, 
+                    error_callback=error_callback, 
+                    tracking_file=hedef_tracking_file
+                )
+                
+                # Sonuçları Global Havuza Kaydet (Tur 2 verisi her zaman Tur 1'i ezer)
+                kullanici_anahtari = res["username"]
+                if hedef_sistem_adi == "E-BİLDİRGE":
+                    all_results_ebildirge[kullanici_anahtari] = res
+                else:
+                    all_results_isveren[kullanici_anahtari] = res
+                
+                if res["status"] in ("success", "no_data"):
+                    grup["current_idx"] += 1
+                    grup["backoff_level"] = 0
+                elif res["status"] == "waf_error":
+                    bekleme_saniye = BACKOFF_SCHEDULE[grup["backoff_level"]]
+                    grup["available_at"] = datetime.now() + timedelta(seconds=bekleme_saniye)
+                    grup["backoff_level"] = min(grup["backoff_level"] + 1, 2)
+                    logger.warning(f"[{res['username']}] {hedef_sistem_adi} WAF nedeniyle beklemeye alındı: {bekleme_saniye//60} dakika.")
+                else:
+                    grup["current_idx"] += 1
+                    
+                if res["last_error"] in error_labels_map:
+                    res["last_error"] = error_labels_map[res["last_error"]]
+
+                if res["status"] != "waf_error":
+                    completed_count += 1
+                    if res["status"] == "success":
+                        success_so_far += 1
+                    else:
+                        fail_so_far += 1
+                        
+                    if progress_callback:
+                        progress_callback(completed_count, total_count + len(tasks_ebildirge) + len(tasks_isveren) if tur==2 else total_count, success_so_far, fail_so_far)
+
+            except Exception as e:
+                logger.error(f"Görev sırasında beklenmeyen hata: {e}", exc_info=True)
+                grup["current_idx"] += 1
+                completed_count += 1
+                fail_so_far += 1
                 if progress_callback:
                     progress_callback(completed_count, total_count, success_so_far, fail_so_far)
 
-        except Exception as e:
-            logger.error(f"Görev sırasında beklenmeyen hata: {e}", exc_info=True)
-            grup["current_idx"] += 1
-            completed_count += 1
-            fail_so_far += 1
-            if progress_callback:
-                progress_callback(completed_count, total_count, success_so_far, fail_so_far)
-
+    # ================= TÜM TURLAR BİTTİ, FİNAL HESAPLAŞMA =================
     logger.info("--------------------")
-    logger.info(f"Yüklenen Toplam Hesap Sayısı: {len(results)}")
+    logger.info(f"Tüm turlar tamamlandı. Sonuçlar derleniyor...")
 
-    hatalilar = []
-    audit_failed = []
-    
-    for r in results:
-        df_row = r.get("original_row", [])
-        durum = r.get("status")
-        if df_row and durum != "success":
-            hata_mesaji = r.get("last_error", "Bilinmeyen Hata")
-            satir = df_row.copy()
-            if len(satir) < 6: satir.extend([""] * (6 - len(satir)))
-            satir[5] = hata_mesaji
-            
-            if durum == "audit_fail":
-                audit_failed.append(satir)
-            else:
-                hatalilar.append(satir)
+    # Sadece 2 turun sonunda da başarılı olamamış ("success" veya "stopped" dışında kalmış) hesapları ayıkla
+    hatalilar_ebildirge = []
+    for r_dict in all_results_ebildirge.values():
+        if r_dict.get("status") not in ("success", "stopped"):
+            df_row = r_dict.get("original_row", [])
+            if df_row:
+                satir = df_row.copy()
+                if len(satir) < 6: satir.extend([""] * (6 - len(satir)))
+                satir[5] = r_dict.get("last_error", "Bilinmeyen Hata")
+                hatalilar_ebildirge.append(satir)
 
-    hatali_count = len(hatalilar)
-    audit_fail_count = len(audit_failed)
-    
-    if hatalilar:
-        out_excel = os.path.join(ana_dizin, f"Hatalilar_Listesi_{period}.xlsx")
+    hatalilar_isveren = []
+    for r_dict in all_results_isveren.values():
+        if r_dict.get("status") not in ("success", "stopped"):
+            df_row = r_dict.get("original_row", [])
+            if df_row:
+                satir = df_row.copy()
+                if len(satir) < 6: satir.extend([""] * (6 - len(satir)))
+                satir[5] = r_dict.get("last_error", "Bilinmeyen Hata")
+                hatalilar_isveren.append(satir)
+
+    if hatalilar_ebildirge:
+        out_excel = os.path.join(ana_dizin, f"Hatalilar_EBildirge_{period}.xlsx")
         try:
-            pd.DataFrame(hatalilar).to_excel(out_excel, index=False, header=False)
-            logger.info(f"İşlemi tamamlanamayan kullanıcılar {out_excel} dosyasına kaydedildi.")
+            pd.DataFrame(hatalilar_ebildirge).to_excel(out_excel, index=False, header=False)
+            logger.info(f"E-Bildirge Hatalılar listesi dosyaya kaydedildi: {out_excel}")
         except:
-            logger.error("Hatalılar listesi Excel'e yazılamadı! Lütfen dosyanın açık olmadığını kontrol edin.")
-    else:
-        logger.info("Tebrikler! Listede denenip de indirilemeyen hiçbir kayıt kalmadı.")
+            pass
+            
+    if hatalilar_isveren:
+        out_excel = os.path.join(ana_dizin, f"Hatalilar_Isveren_{period}.xlsx")
+        try:
+            pd.DataFrame(hatalilar_isveren).to_excel(out_excel, index=False, header=False)
+            logger.info(f"İşveren Hatalılar listesi dosyaya kaydedildi: {out_excel}")
+        except:
+            pass
 
-    logger.info(f"İşlem Raporu -> Başarılı: {success_so_far}, Hatalı: {hatali_count}, Atlanan (Daha Önceden Biten): {skipped_count}")
+    logger.info(f"GENEL İŞLEM RAPORU -> Başarılı: {success_so_far}, Kesin Hatalı (İki Turda Da Yapılamayan): {len(hatalilar_ebildirge) + len(hatalilar_isveren)}")
 
     return {
-        "total": total_count + skipped_count, 
-        "success": success_so_far + skipped_count, 
-        "failed": hatali_count,
-        "audit_failed": audit_fail_count
+        "total": total_count, 
+        "success": success_so_far, 
+        "failed": len(hatalilar_ebildirge) + len(hatalilar_isveren),
+        "audit_failed": 0
     }
 
 def main():
@@ -615,7 +662,6 @@ def main():
     parser.add_argument("--headless", action="store_true", help="Run in headless mode")
     args = parser.parse_args()
     
-    # CLI argümanı verildiyse onu kullan, verilmediyse config.HEADLESS değerini kullan.
     is_headless = args.headless if args.headless else HEADLESS
     
     run_automation(args.excel, args.period, is_headless=is_headless, output_dir=args.output)
