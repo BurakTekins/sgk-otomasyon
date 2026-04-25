@@ -3,6 +3,7 @@ import threading
 import logging
 import customtkinter as ctk
 import tkinter.filedialog as fd
+from datetime import datetime
 
 import sys
 from src.main import run_automation
@@ -36,7 +37,7 @@ class App(ctk.CTk):
         self._startup_checks()
 
         self.title("SGK Otomasyon Botu")
-        self.geometry("850x700")
+        self.geometry("850x750") # İki bar sığması için biraz uzattık
 
         # 1. DOSYA SEÇİM ALANI
         self.frame_top = ctk.CTkFrame(self)
@@ -56,23 +57,28 @@ class App(ctk.CTk):
         self.lbl_dir_path.grid(row=1, column=1, padx=10, pady=10, sticky="w")
         self.selected_output_dir = ""
 
-        # 2. DÖNEM GİRİŞ ALANI VE KONTROLLER
+       # 2. DÖNEM GİRİŞ ALANI VE KONTROLLER
         self.frame_mid = ctk.CTkFrame(self)
         self.frame_mid.pack(pady=10, padx=20, fill="x")
 
         self.lbl_period = ctk.CTkLabel(self.frame_mid, text="Yıl / Ay Seçimi: ")
         self.lbl_period.pack(side="left", padx=10, pady=10)
 
+        # O anki sistem tarihini al
+        su_an = datetime.now()
+        guncel_yil = str(su_an.year)
+        guncel_ay = f"{su_an.month:02d}"
+
         # Yıl ComboBox
         years = [str(y) for y in range(2023, 2031)]
         self.combo_year = ctk.CTkComboBox(self.frame_mid, values=years, width=80)
-        self.combo_year.set("2026") # default
+        self.combo_year.set(guncel_yil) # <-- Dinamik sistem yılı
         self.combo_year.pack(side="left", padx=5, pady=10)
 
         # Ay ComboBox
         months = [f"{m:02d}" for m in range(1, 13)]
         self.combo_month = ctk.CTkComboBox(self.frame_mid, values=months, width=60)
-        self.combo_month.set("02") # default
+        self.combo_month.set(guncel_ay) # <-- Dinamik sistem ayı
         self.combo_month.pack(side="left", padx=5, pady=10)
 
         # Görünmez/Görünür Tarayıcı (Headless Mode) Checkbox
@@ -86,16 +92,25 @@ class App(ctk.CTk):
         self.btn_start = ctk.CTkButton(self.frame_mid, text="BAŞLAT", command=self.start_automation, fg_color="green", hover_color="darkgreen")
         self.btn_start.pack(side="right", padx=10, pady=10)
 
-        # 2.5 PROGRESS BAR EKRANI
+        # 2.5 ÇİFT PROGRESS BAR EKRANI
         self.frame_progress = ctk.CTkFrame(self)
         self.frame_progress.pack(pady=(0, 10), padx=20, fill="x")
 
-        self.lbl_progress = ctk.CTkLabel(self.frame_progress, text="İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0", font=("Arial", 12))
-        self.lbl_progress.pack(pady=(5, 0))
+        # --- E-Bildirge Progress ---
+        self.lbl_prog_eb = ctk.CTkLabel(self.frame_progress, text="E-BİLDİRGE | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0", font=("Arial", 12, "bold"), text_color="#4da6ff")
+        self.lbl_prog_eb.pack(pady=(10, 0))
+        
+        self.bar_eb = ctk.CTkProgressBar(self.frame_progress, progress_color="#4da6ff")
+        self.bar_eb.pack(fill="x", padx=20, pady=(5, 10))
+        self.bar_eb.set(0)
 
-        self.progress_bar = ctk.CTkProgressBar(self.frame_progress)
-        self.progress_bar.pack(fill="x", padx=20, pady=(5, 10))
-        self.progress_bar.set(0)
+        # --- İşveren Progress ---
+        self.lbl_prog_isv = ctk.CTkLabel(self.frame_progress, text="İŞVEREN | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0", font=("Arial", 12, "bold"), text_color="#ffb347")
+        self.lbl_prog_isv.pack(pady=(5, 0))
+        
+        self.bar_isv = ctk.CTkProgressBar(self.frame_progress, progress_color="#ffb347")
+        self.bar_isv.pack(fill="x", padx=20, pady=(5, 15))
+        self.bar_isv.set(0)
 
         # 3. LOG EKRANI
         self.frame_log = ctk.CTkFrame(self)
@@ -141,7 +156,6 @@ class App(ctk.CTk):
         )
         if filepath:
             self.selected_excel = filepath
-            # Uzun yolu kisaltarak goster
             display_name = os.path.basename(filepath)
             self.lbl_file_path.configure(text=display_name, text_color="white")
 
@@ -168,21 +182,23 @@ class App(ctk.CTk):
         self.combo_month.configure(state="disabled")
         self.chk_headless.configure(state="disabled")
 
-        self.stop_event.clear() # Başlarken iptal emrini temizle
-        self.progress_bar.set(0)
-        self.lbl_progress.configure(text="İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0")
+        self.stop_event.clear() 
+        
+        # Barları sıfırla
+        self.bar_eb.set(0)
+        self.lbl_prog_eb.configure(text="E-BİLDİRGE | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0")
+        self.bar_isv.set(0)
+        self.lbl_prog_isv.configure(text="İŞVEREN | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0")
 
         is_headless = self.chk_headless.get() == 1
         self._log_to_textbox(f"Baştılıyor... Dosya: {os.path.basename(self.selected_excel)}, Dönem: {period}, Tarayıcı Gizli: {is_headless}")
         
-        # UI donmaması için botu arka plan (thread) içinde başlatıyoruz
         thread = threading.Thread(target=self.run_bot_thread, args=(self.selected_excel, period, is_headless, self.selected_output_dir))
         thread.daemon = True
         thread.start()
 
     def run_bot_thread(self, excel_path, period, is_headless, output_dir):
         try:
-            # Otomasyonu çağırırken ekrandaki GUI Handler ve Event'i yolluyoruz
             summary = run_automation(excel_path=excel_path, period=period, gui_handler=self.gui_handler, stop_event=self.stop_event, is_headless=is_headless, output_dir=output_dir, progress_callback=self.update_progress, error_callback=self.show_critical_error)
             self._log_to_textbox("\nİŞLEM TAMAMLANDI VEYA DURDURULDU!")
             if summary:
@@ -190,7 +206,6 @@ class App(ctk.CTk):
         except Exception as e:
             self._log_to_textbox(f"\nBEKLENMEYEN HATA: {e}")
         finally:
-            # Bot bitince butonları geri aç
             def reset_buttons():
                 self.btn_start.configure(state="normal", text="BAŞLAT")
                 self.btn_stop.configure(state="disabled", text="DURDUR", fg_color="gray")
@@ -202,7 +217,6 @@ class App(ctk.CTk):
             self.after(0, reset_buttons)
 
     def _log_to_textbox(self, message):
-        """Doğrudan log kutusuna yazı yazdırmak için yardımcı fonksiyon."""
         def append():
             self.textbox_log.configure(state="normal")
             self.textbox_log.insert(ctk.END, message + "\n")
@@ -211,22 +225,27 @@ class App(ctk.CTk):
         self.after(0, append)
 
     def show_critical_error(self, message):
-        """Kritik hataları ekranda popup olarak gösterir."""
         def popup():
             from tkinter import messagebox
             messagebox.showerror("Kritik Hata", message)
         self.after(0, popup)
 
-    def update_progress(self, current, total, success_count, fail_count):
-        """İlerleme çubuğunu ve metni günceller."""
+    def update_progress(self, eb_curr, eb_tot, eb_succ, eb_fail, isv_curr, isv_tot, isv_succ, isv_fail):
+        """İki ayrı ilerleme çubuğunu ve metni günceller."""
         def update():
-            progress_val = current / total if total > 0 else 0
-            self.progress_bar.set(progress_val)
-            self.lbl_progress.configure(text=f"İlerleme: {current} / {total} | Başarılı: {success_count} | Hatalı: {fail_count}")
+            # E-Bildirge
+            eb_val = eb_curr / eb_tot if eb_tot > 0 else 0
+            self.bar_eb.set(eb_val)
+            self.lbl_prog_eb.configure(text=f"E-BİLDİRGE | İlerleme: {eb_curr} / {eb_tot} | Başarılı: {eb_succ} | Hatalı: {eb_fail}")
+
+            # İşveren
+            isv_val = isv_curr / isv_tot if isv_tot > 0 else 0
+            self.bar_isv.set(isv_val)
+            self.lbl_prog_isv.configure(text=f"İŞVEREN | İlerleme: {isv_curr} / {isv_tot} | Başarılı: {isv_succ} | Hatalı: {isv_fail}")
+            
         self.after(0, update)
 
     def show_summary_popup(self, summary_data):
-        """İşlem bitince özet pop-up gösterir."""
         def popup():
             win = ctk.CTkToplevel(self)
             win.title("İşlem Özeti")

@@ -7,8 +7,8 @@ import time
 import random
 import heapq
 from collections import defaultdict
-from datetime import datetime
 from typing import Dict, Any, List
+from datetime import datetime, timedelta
 
 import pandas as pd
 import shutil
@@ -55,13 +55,9 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
 
     logger.info(f"--- Görev Başlatılıyor ({target_system_name}): {username_display} ---")
 
-    task_is_headless = True
-    if is_headless:
-        task_is_headless = True
-    else:
-        if visible_lock is not None and visible_lock.acquire(blocking=False):
-            task_is_headless = False
-        else:
+    task_is_headless = is_headless
+    if not is_headless and visible_lock is not None:
+        if not visible_lock.acquire(blocking=False):
             task_is_headless = True
 
     drv = None
@@ -106,7 +102,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
 
             def run_module(driver_instance, mod, label):
                 fails = 0
-                while fails < 5:
+                while fails < 5:  # <-- CAPTCHA HATA SINIRI 5 YAPILDI
                     if stop_event and stop_event.is_set(): 
                         return "stopped"
                         
@@ -235,8 +231,8 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
             elif last_error in ("site_error", "unknown_error", "max_retry_exceeded", "download_failed"):
                 error_state["consecutive_fails"] += 1
                 error_state["consecutive_waf"] = 0
-                if error_state["consecutive_fails"] >= 20:
-                    msg = "Üst üste 5 sunucu hatası alındı, sistem durduruluyor!"
+                if error_state["consecutive_fails"] >= 50: # <-- HATA SINIRI 50 YAPILDI
+                    msg = "Üst üste 50 sunucu hatası alındı, sistem durduruluyor!"
                     logger.critical(msg)
                     if error_callback: error_callback(msg)
                     if stop_event: stop_event.set()
@@ -299,8 +295,6 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
     }
 
 def setup_logging() -> logging.Logger:
-    import sys
-    from datetime import timedelta
     
     if getattr(sys, 'frozen', False):
         base_dir = os.path.dirname(sys.executable)
@@ -388,22 +382,22 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         "pdf_icerik_uyumsuz": "PDF İçi Hata: Yanlış Dönem"
     }
 
-    # İki turun da sonuçlarını havuzda tutacağız
     all_results_ebildirge = {}
     all_results_isveren = {}
     
-    completed_count = 0
-    success_so_far = 0
-    fail_so_far = 0
+    # Final özeti için genel değişkenler
+    toplam_firma_sayisi = 0
+    genel_basarili = 0
 
     # ================= TUR SİSTEMİ BAŞLANGICI =================
-    for tur in [1, 2]:
+    MAX_TUR = 5
+    for tur in range(1, MAX_TUR + 1):        
         if stop_event.is_set():
             break
 
         logger.info(f"========== {tur}. TUR BAŞLIYOR ==========")
-        if tur == 2:
-            logger.info("1. Turda başarısız olan hesaplar toplanıyor ve İKİNCİ BİR ŞANS için sisteme sokuluyor...")
+        if tur > 1:
+            logger.info(f"{tur-1}. Turda başarısız olan hesaplar toplanıyor ve {tur}. TUR için yeniden sisteme sokuluyor...")
 
         tasks_ebildirge = []
         tasks_isveren = []
@@ -438,7 +432,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             safe_sehir = str(guncel_sehir).replace('/', '_').replace('\\', '_')
             safe_sube = str(mevcut_sube_adi).replace('/', '_').replace('\\', '_')
             
-            # Çift Mühür Sistemi (1. Turda başarılı olanlar 2. Turda otomatik atlanacak)
             muhur_yolu_ebildirge = os.path.join(checkpoints_dir, f"tamamlandi_ebildirge_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
             muhur_yolu_isveren = os.path.join(checkpoints_dir, f"tamamlandi_isveren_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
 
@@ -467,22 +460,37 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 tasks_isveren.append(t_is)
 
         if tur == 1:
-            total_count = len(tasks_ebildirge) + len(tasks_isveren)
+            toplam_firma_sayisi = len(tasks_ebildirge) + len(tasks_isveren) + skipped_count_ebildirge + skipped_count_isveren
+            genel_basarili = skipped_count_ebildirge + skipped_count_isveren
             logger.info(f"Hafızaya alınan E-Bildirge görev sayısı: {len(tasks_ebildirge)} (Atlanan: {skipped_count_ebildirge})")
             logger.info(f"Hafızaya alınan İşveren görev sayısı: {len(tasks_isveren)} (Atlanan: {skipped_count_isveren})")
         else:
-            logger.info(f"2. Tura kalan E-Bildirge görev sayısı: {len(tasks_ebildirge)}")
-            logger.info(f"2. Tura kalan İşveren görev sayısı: {len(tasks_isveren)}")
+            logger.info(f"{tur}. Tura kalan E-Bildirge görev sayısı: {len(tasks_ebildirge)}")
+            logger.info(f"{tur}. Tura kalan İşveren görev sayısı: {len(tasks_isveren)}")
         
+        # Çift progress bar için anlık sayaçlar
+        eb_total = len(tasks_ebildirge)
+        eb_completed, eb_success, eb_fail = 0, 0, 0
+        
+        isv_total = len(tasks_isveren)
+        isv_completed, isv_success, isv_fail = 0, 0, 0
+
         if len(tasks_ebildirge) == 0 and len(tasks_isveren) == 0:
             if tur == 1:
                 logger.info("Tüm listeler (E-Bildirge ve İşveren) zaten başarıyla tamamlanmış veya liste boş! Çıkılıyor.")
             else:
                 logger.info("2. Tura gerek kalmadı, 1. Turda her şey eksiksiz tamamlandı!")
+            
+            # Progress barı sıfırda bırakmak yerine boşsa 0 gönderip çıkalım
+            if progress_callback:
+                progress_callback(0, 0, 0, 0, 0, 0, 0, 0)
             break
         
-        # İstenen ceza süreleri: 30 dk, 60 dk, 120 dk
-        BACKOFF_SCHEDULE = [3600, 4000, 7200] 
+        # Arayüzü tur başında sıfırla
+        if progress_callback:
+            progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
+        
+        BACKOFF_SCHEDULE = [1800, 3600, 7200] 
         
         groups_ebildirge = {}
         for t in tasks_ebildirge:
@@ -497,9 +505,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             if u1 not in groups_isveren:
                 groups_isveren[u1] = {"tasks": [], "current_idx": 0, "backoff_level": 0, "available_at": datetime.now()}
             groups_isveren[u1]["tasks"].append(t)
-
-        if progress_callback and tur == 1:
-            progress_callback(completed_count, total_count, success_so_far, fail_so_far)
 
         # --- ANA ASENKRON DÖNGÜ (TUR İÇİ) ---
         while True:
@@ -549,24 +554,44 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             task = grup["tasks"][grup["current_idx"]]
             
             try:
-                res = process_single_task(
-                    task_dict=task, 
-                    ana_dizin=ana_dizin, 
-                    period=period, 
-                    stop_event=stop_event, 
-                    is_headless=is_headless, 
-                    logger=logger, 
-                    target_module=hedef_modul,
-                    target_system_name=hedef_sistem_adi,
-                    visible_lock=None, 
-                    file_move_lock=file_move_lock, 
-                    error_state=error_state, 
-                    error_callback=error_callback, 
-                    tracking_file=hedef_tracking_file
+                # KİLİTLENMEYE KARŞI "ZAMAN AŞIMI (TIMEOUT)" KORUMASI 
+                executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                future = executor.submit(
+                    process_single_task,
+                    task, 
+                    ana_dizin, 
+                    period, 
+                    stop_event, 
+                    is_headless, 
+                    logger, 
+                    hedef_modul,
+                    hedef_sistem_adi,
+                    None, 
+                    file_move_lock, 
+                    error_state, 
+                    error_callback, 
+                    hedef_tracking_file
                 )
                 
-                # Sonuçları Global Havuza Kaydet (Tur 2 verisi her zaman Tur 1'i ezer)
+                try:
+                    # 120 saniye (2 dakika) bekle. Tepki yoksa kilitlenmiş demektir, hataya düşür!
+                    res = future.result(timeout=120) 
+                    executor.shutdown(wait=False)
+                except concurrent.futures.TimeoutError:
+                    executor.shutdown(wait=False)
+                    kilitli_hesap = f"[{task['sehir']}-{task['sube']}] {task['user1']}/{task['user2']}"
+                    logger.error(f"❌ {kilitli_hesap} SİSTEM KİLİTLENDİ (TIMEOUT)! 3 dakika boyunca tepki gelmedi. Zorla atlanıyor...")
+                    
+                    res = {
+                        "username": kilitli_hesap,
+                        "status": "download_error",
+                        "last_error": "Zaman Aşımı (Kilitlenme)",
+                        "original_row": task.get("original_row", []),
+                        "muhur_yolu": task.get("muhur_yolu")
+                    }
+
                 kullanici_anahtari = res["username"]
+
                 if hedef_sistem_adi == "E-BİLDİRGE":
                     all_results_ebildirge[kullanici_anahtari] = res
                 else:
@@ -587,28 +612,40 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                     res["last_error"] = error_labels_map[res["last_error"]]
 
                 if res["status"] != "waf_error":
-                    completed_count += 1
+                    # Başarılı sayacı global olarak artsın
                     if res["status"] == "success":
-                        success_so_far += 1
+                        genel_basarili += 1
+                        
+                    if hedef_sistem_adi == "E-BİLDİRGE":
+                        eb_completed += 1
+                        if res["status"] == "success": eb_success += 1
+                        else: eb_fail += 1
                     else:
-                        fail_so_far += 1
+                        isv_completed += 1
+                        if res["status"] == "success": isv_success += 1
+                        else: isv_fail += 1
                         
                     if progress_callback:
-                        progress_callback(completed_count, total_count + len(tasks_ebildirge) + len(tasks_isveren) if tur==2 else total_count, success_so_far, fail_so_far)
+                        progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
 
             except Exception as e:
                 logger.error(f"Görev sırasında beklenmeyen hata: {e}", exc_info=True)
                 grup["current_idx"] += 1
-                completed_count += 1
-                fail_so_far += 1
+                
+                if hedef_sistem_adi == "E-BİLDİRGE":
+                    eb_completed += 1
+                    eb_fail += 1
+                else:
+                    isv_completed += 1
+                    isv_fail += 1
+                    
                 if progress_callback:
-                    progress_callback(completed_count, total_count, success_so_far, fail_so_far)
+                    progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
 
     # ================= TÜM TURLAR BİTTİ, FİNAL HESAPLAŞMA =================
     logger.info("--------------------")
     logger.info(f"Tüm turlar tamamlandı. Sonuçlar derleniyor...")
 
-    # Sadece 2 turun sonunda da başarılı olamamış ("success" veya "stopped" dışında kalmış) hesapları ayıkla
     hatalilar_ebildirge = []
     for r_dict in all_results_ebildirge.values():
         if r_dict.get("status") not in ("success", "stopped"):
@@ -645,11 +682,11 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         except:
             pass
 
-    logger.info(f"GENEL İŞLEM RAPORU -> Başarılı: {success_so_far}, Kesin Hatalı (İki Turda Da Yapılamayan): {len(hatalilar_ebildirge) + len(hatalilar_isveren)}")
+    logger.info(f"GENEL İŞLEM RAPORU -> Başarılı: {genel_basarili}, Kesin Hatalı ({MAX_TUR} Turda Da Yapılamayan): {len(hatalilar_ebildirge) + len(hatalilar_isveren)}")
 
     return {
-        "total": total_count, 
-        "success": success_so_far, 
+        "total": toplam_firma_sayisi, 
+        "success": genel_basarili, 
         "failed": len(hatalilar_ebildirge) + len(hatalilar_isveren),
         "audit_failed": 0
     }
