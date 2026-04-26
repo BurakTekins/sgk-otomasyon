@@ -490,7 +490,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
         if progress_callback:
             progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
         
-        BACKOFF_SCHEDULE = [1800, 3600, 7200] 
+        BACKOFF_SCHEDULE = [3600, 7200] 
         
         groups_ebildirge = {}
         for t in tasks_ebildirge:
@@ -603,7 +603,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 elif res["status"] == "waf_error":
                     bekleme_saniye = BACKOFF_SCHEDULE[grup["backoff_level"]]
                     grup["available_at"] = datetime.now() + timedelta(seconds=bekleme_saniye)
-                    grup["backoff_level"] = min(grup["backoff_level"] + 1, 2)
+                    grup["backoff_level"] = min(grup["backoff_level"] + 1, len(BACKOFF_SCHEDULE) - 1)
                     logger.warning(f"[{res['username']}] {hedef_sistem_adi} WAF nedeniyle beklemeye alındı: {bekleme_saniye//60} dakika.")
                 else:
                     grup["current_idx"] += 1
