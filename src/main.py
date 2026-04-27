@@ -17,7 +17,6 @@ import concurrent.futures
 import threading
 
 from src.config import HEADLESS, DOWNLOAD_DIR
-from src import browser_isveren
 from src import browser as browser_ebildirge
 
 def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, logger, target_module, target_system_name, visible_lock=None, file_move_lock=None, error_state=None, error_callback=None, tracking_file=None):
@@ -74,7 +73,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                 except: pass
                 drv = None
             try:
-                drv = browser_isveren.init_driver(task_is_headless, download_dir=temp_dl_dir)
+                drv = target_module.init_driver(task_is_headless, download_dir=temp_dl_dir)
                 return True
             except Exception as e:
                 logger.error(f"[{username_display}] Tarayıcı açılamadı, tekrar deneniyor ({i}/3)... Hata: {str(e)[:150]}")
@@ -102,7 +101,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
 
             def run_module(driver_instance, mod, label):
                 fails = 0
-                while fails < 5:  # <-- CAPTCHA HATA SINIRI 5 YAPILDI
+                while fails < 5:
                     if stop_event and stop_event.is_set(): 
                         return "stopped"
                         
@@ -123,7 +122,6 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                 return "captcha_fail"
 
             try:
-                # Modül dışarıdan parametre olarak alınıyor (E-Bildirge veya İşveren)
                 islem_res = run_module(drv, target_module, target_system_name)
                 
                 if islem_res == "browser_crash":
@@ -231,7 +229,7 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
             elif last_error in ("site_error", "unknown_error", "max_retry_exceeded", "download_failed"):
                 error_state["consecutive_fails"] += 1
                 error_state["consecutive_waf"] = 0
-                if error_state["consecutive_fails"] >= 50: # <-- HATA SINIRI 50 YAPILDI
+                if error_state["consecutive_fails"] >= 50:
                     msg = "Üst üste 50 sunucu hatası alındı, sistem durduruluyor!"
                     logger.critical(msg)
                     if error_callback: error_callback(msg)
@@ -361,12 +359,10 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
     os.makedirs(checkpoints_dir, exist_ok=True)
 
     tracking_counter = 1
-    while os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")) or \
-          os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")):
+    while os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")):
         tracking_counter += 1
         
     tracking_file_ebildirge = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")
-    tracking_file_isveren = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")
 
     error_state = {"consecutive_fails": 0, "consecutive_waf": 0, "lock": threading.Lock()}
     file_move_lock = threading.Lock()
@@ -383,13 +379,10 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
     }
 
     all_results_ebildirge = {}
-    all_results_isveren = {}
     
-    # Final özeti için genel değişkenler
     toplam_firma_sayisi = 0
     genel_basarili = 0
 
-    # ================= TUR SİSTEMİ BAŞLANGICI =================
     MAX_TUR = 5
     for tur in range(1, MAX_TUR + 1):        
         if stop_event.is_set():
@@ -400,10 +393,8 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             logger.info(f"{tur-1}. Turda başarısız olan hesaplar toplanıyor ve {tur}. TUR için yeniden sisteme sokuluyor...")
 
         tasks_ebildirge = []
-        tasks_isveren = []
         guncel_sehir = "Bilinmeyen_Sehir"
         skipped_count_ebildirge = 0
-        skipped_count_isveren = 0
 
         for index, row in df.iterrows():
             if len(row) <= 4:
@@ -433,7 +424,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             safe_sube = str(mevcut_sube_adi).replace('/', '_').replace('\\', '_')
             
             muhur_yolu_ebildirge = os.path.join(checkpoints_dir, f"tamamlandi_ebildirge_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
-            muhur_yolu_isveren = os.path.join(checkpoints_dir, f"tamamlandi_isveren_{safe_sehir}_{safe_sube}_{username_part1}_{period}")
 
             ortak_dict = {
                 "sehir": guncel_sehir,
@@ -452,41 +442,28 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 t_eb["muhur_yolu"] = muhur_yolu_ebildirge
                 tasks_ebildirge.append(t_eb)
 
-            if os.path.exists(muhur_yolu_isveren):
-                skipped_count_isveren += 1
-            else:
-                t_is = ortak_dict.copy()
-                t_is["muhur_yolu"] = muhur_yolu_isveren
-                tasks_isveren.append(t_is)
-
         if tur == 1:
-            toplam_firma_sayisi = len(tasks_ebildirge) + len(tasks_isveren) + skipped_count_ebildirge + skipped_count_isveren
-            genel_basarili = skipped_count_ebildirge + skipped_count_isveren
+            toplam_firma_sayisi = len(tasks_ebildirge) + skipped_count_ebildirge
+            genel_basarili = skipped_count_ebildirge
             logger.info(f"Hafızaya alınan E-Bildirge görev sayısı: {len(tasks_ebildirge)} (Atlanan: {skipped_count_ebildirge})")
-            logger.info(f"Hafızaya alınan İşveren görev sayısı: {len(tasks_isveren)} (Atlanan: {skipped_count_isveren})")
         else:
             logger.info(f"{tur}. Tura kalan E-Bildirge görev sayısı: {len(tasks_ebildirge)}")
-            logger.info(f"{tur}. Tura kalan İşveren görev sayısı: {len(tasks_isveren)}")
         
-        # Çift progress bar için anlık sayaçlar
         eb_total = len(tasks_ebildirge)
         eb_completed, eb_success, eb_fail = 0, 0, 0
         
-        isv_total = len(tasks_isveren)
-        isv_completed, isv_success, isv_fail = 0, 0, 0
+        isv_total, isv_completed, isv_success, isv_fail = 0, 0, 0, 0
 
-        if len(tasks_ebildirge) == 0 and len(tasks_isveren) == 0:
+        if len(tasks_ebildirge) == 0:
             if tur == 1:
-                logger.info("Tüm listeler (E-Bildirge ve İşveren) zaten başarıyla tamamlanmış veya liste boş! Çıkılıyor.")
+                logger.info("Tüm listeler zaten başarıyla tamamlanmış veya liste boş! Çıkılıyor.")
             else:
                 logger.info("2. Tura gerek kalmadı, 1. Turda her şey eksiksiz tamamlandı!")
             
-            # Progress barı sıfırda bırakmak yerine boşsa 0 gönderip çıkalım
             if progress_callback:
                 progress_callback(0, 0, 0, 0, 0, 0, 0, 0)
             break
         
-        # Arayüzü tur başında sıfırla
         if progress_callback:
             progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
         
@@ -499,14 +476,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 groups_ebildirge[u1] = {"tasks": [], "current_idx": 0, "backoff_level": 0, "available_at": datetime.now()}
             groups_ebildirge[u1]["tasks"].append(t)
 
-        groups_isveren = {}
-        for t in tasks_isveren:
-            u1 = t["user1"]
-            if u1 not in groups_isveren:
-                groups_isveren[u1] = {"tasks": [], "current_idx": 0, "backoff_level": 0, "available_at": datetime.now()}
-            groups_isveren[u1]["tasks"].append(t)
-
-        # --- ANA ASENKRON DÖNGÜ (TUR İÇİ) ---
         while True:
             if stop_event.is_set():
                 break
@@ -525,36 +494,24 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 hedef_modul = browser_ebildirge
                 hedef_sistem_adi = "E-BİLDİRGE"
                 hedef_tracking_file = tracking_file_ebildirge
-                
+                    
             else:
-                musait_isveren = [g for g in groups_isveren.values() if g["available_at"] <= now and g["current_idx"] < len(g["tasks"])]
+                bekleyen_eb = [g for g in groups_ebildirge.values() if g["current_idx"] < len(g["tasks"])]
                 
-                if musait_isveren:
-                    grup = max(musait_isveren, key=lambda x: len(x["tasks"]) - x["current_idx"])
-                    hedef_modul = browser_isveren
-                    hedef_sistem_adi = "İŞVEREN"
-                    hedef_tracking_file = tracking_file_isveren
+                if not bekleyen_eb:
+                    break 
                     
-                else:
-                    bekleyen_eb = [g for g in groups_ebildirge.values() if g["current_idx"] < len(g["tasks"])]
-                    bekleyen_isv = [g for g in groups_isveren.values() if g["current_idx"] < len(g["tasks"])]
-                    bekleyen_tumu = bekleyen_eb + bekleyen_isv
-                    
-                    if not bekleyen_tumu:
-                        break # Bu turun kuyrukları sıfırlandı
-                        
-                    en_yakin = min(bekleyen_tumu, key=lambda x: x["available_at"])
-                    bekleme = (en_yakin["available_at"] - datetime.now()).total_seconds()
-                    
-                    if bekleme > 0:
-                        logger.info(f"[{tur}. TUR] Tüm şifreler süreli beklemeye (WAF) alındı. En yakın {bekleme:.0f} saniye sonra açılacak. Uyku moduna geçiliyor...")
-                        time.sleep(min(bekleme, 30))
-                    continue
+                en_yakin = min(bekleyen_eb, key=lambda x: x["available_at"])
+                bekleme = (en_yakin["available_at"] - datetime.now()).total_seconds()
+                
+                if bekleme > 0:
+                    logger.info(f"[{tur}. TUR] Tüm şifreler süreli beklemeye (WAF) alındı. En yakın {bekleme:.0f} saniye sonra açılacak. Uyku moduna geçiliyor...")
+                    time.sleep(min(bekleme, 30))
+                continue
 
             task = grup["tasks"][grup["current_idx"]]
             
             try:
-                # KİLİTLENMEYE KARŞI "ZAMAN AŞIMI (TIMEOUT)" KORUMASI 
                 executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
                 future = executor.submit(
                     process_single_task,
@@ -574,7 +531,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 )
                 
                 try:
-                    # 120 saniye (2 dakika) bekle. Tepki yoksa kilitlenmiş demektir, hataya düşür!
                     res = future.result(timeout=120) 
                     executor.shutdown(wait=False)
                 except concurrent.futures.TimeoutError:
@@ -591,11 +547,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                     }
 
                 kullanici_anahtari = res["username"]
-
-                if hedef_sistem_adi == "E-BİLDİRGE":
-                    all_results_ebildirge[kullanici_anahtari] = res
-                else:
-                    all_results_isveren[kullanici_anahtari] = res
+                all_results_ebildirge[kullanici_anahtari] = res
                 
                 if res["status"] in ("success", "no_data"):
                     grup["current_idx"] += 1
@@ -612,18 +564,12 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                     res["last_error"] = error_labels_map[res["last_error"]]
 
                 if res["status"] != "waf_error":
-                    # Başarılı sayacı global olarak artsın
                     if res["status"] == "success":
                         genel_basarili += 1
                         
-                    if hedef_sistem_adi == "E-BİLDİRGE":
-                        eb_completed += 1
-                        if res["status"] == "success": eb_success += 1
-                        else: eb_fail += 1
-                    else:
-                        isv_completed += 1
-                        if res["status"] == "success": isv_success += 1
-                        else: isv_fail += 1
+                    eb_completed += 1
+                    if res["status"] == "success": eb_success += 1
+                    else: eb_fail += 1
                         
                     if progress_callback:
                         progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
@@ -632,17 +578,12 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 logger.error(f"Görev sırasında beklenmeyen hata: {e}", exc_info=True)
                 grup["current_idx"] += 1
                 
-                if hedef_sistem_adi == "E-BİLDİRGE":
-                    eb_completed += 1
-                    eb_fail += 1
-                else:
-                    isv_completed += 1
-                    isv_fail += 1
+                eb_completed += 1
+                eb_fail += 1
                     
                 if progress_callback:
                     progress_callback(eb_completed, eb_total, eb_success, eb_fail, isv_completed, isv_total, isv_success, isv_fail)
 
-    # ================= TÜM TURLAR BİTTİ, FİNAL HESAPLAŞMA =================
     logger.info("--------------------")
     logger.info(f"Tüm turlar tamamlandı. Sonuçlar derleniyor...")
 
@@ -656,16 +597,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 satir[5] = r_dict.get("last_error", "Bilinmeyen Hata")
                 hatalilar_ebildirge.append(satir)
 
-    hatalilar_isveren = []
-    for r_dict in all_results_isveren.values():
-        if r_dict.get("status") not in ("success", "stopped"):
-            df_row = r_dict.get("original_row", [])
-            if df_row:
-                satir = df_row.copy()
-                if len(satir) < 6: satir.extend([""] * (6 - len(satir)))
-                satir[5] = r_dict.get("last_error", "Bilinmeyen Hata")
-                hatalilar_isveren.append(satir)
-
     if hatalilar_ebildirge:
         out_excel = os.path.join(ana_dizin, f"Hatalilar_EBildirge_{period}.xlsx")
         try:
@@ -673,21 +604,13 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             logger.info(f"E-Bildirge Hatalılar listesi dosyaya kaydedildi: {out_excel}")
         except:
             pass
-            
-    if hatalilar_isveren:
-        out_excel = os.path.join(ana_dizin, f"Hatalilar_Isveren_{period}.xlsx")
-        try:
-            pd.DataFrame(hatalilar_isveren).to_excel(out_excel, index=False, header=False)
-            logger.info(f"İşveren Hatalılar listesi dosyaya kaydedildi: {out_excel}")
-        except:
-            pass
 
-    logger.info(f"GENEL İŞLEM RAPORU -> Başarılı: {genel_basarili}, Kesin Hatalı ({MAX_TUR} Turda Da Yapılamayan): {len(hatalilar_ebildirge) + len(hatalilar_isveren)}")
+    logger.info(f"GENEL İŞLEM RAPORU -> Başarılı: {genel_basarili}, Kesin Hatalı ({MAX_TUR} Turda Da Yapılamayan): {len(hatalilar_ebildirge)}")
 
     return {
         "total": toplam_firma_sayisi, 
         "success": genel_basarili, 
-        "failed": len(hatalilar_ebildirge) + len(hatalilar_isveren),
+        "failed": len(hatalilar_ebildirge),
         "audit_failed": 0
     }
 

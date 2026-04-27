@@ -216,7 +216,7 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
 def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, username_display: str, download_dir: str = DOWNLOAD_DIR) -> Literal["success", "no_data", "error"]:
     """
     Login sonrası Onaylanmış Belgeler'e gidip dönem seçer,
-    her satır için TD ve SHD dosyalarını indirir.
+    sadece Hizmet (HD) dosyalarını indirir.
     İndirmeleri klasör içerisindeki yeni dosyaları bekleyerek teyit eder.
     period format: "2026-02" → dropdown value "2026/02"
     """
@@ -265,17 +265,18 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
             logger.warning(f"[{username_display}] Herhangi bir tahakkuk tablosu bulunamadı.")
             return "no_data"
 
-        # TD ve SHD linklerini bul (Açılan varsayılan Ana İşyeri tablosu üzerinden)
+        # Tüm tıklanabilir (onclick özelliği olan) linkleri bul
         all_links = driver.find_elements(By.XPATH, "//a[@onclick]")
-        td_links  = [l for l in all_links if "'TD'" in (l.get_attribute("onclick") or "")]
-        shd_links = [l for l in all_links if "'SHD'" in (l.get_attribute("onclick") or "")]
         
-        total_files = len(td_links) + len(shd_links)
+        # SADECE ortadaki "Hizmet" ('HD') indirme linklerini filtrele
+        hd_links = [l for l in all_links if "'HD'" in (l.get_attribute("onclick") or "")]
+        
+        total_files = len(hd_links)
         if total_files == 0:
-            logger.warning(f"[{username_display}] Ana İşyeri için TD veya SHD indirme bağlantısı mevcut değil.")
+            logger.warning(f"[{username_display}] Ana İşyeri için Hizmet (HD) indirme bağlantısı mevcut değil.")
             return "no_data"
             
-        logger.info(f"[{username_display}] Ana İşyeri için Toplam {total_files} belge bulundu. İndirme başlıyor...")
+        logger.info(f"[{username_display}] Ana İşyeri için Toplam {total_files} Hizmet belgesi bulundu. İndirme başlıyor...")
 
         # İndirme Kontrol ve Tekrar Döngüsü İçin Yardımcı Fonksiyon
         def try_download_safely(link_elem, doc_type, current_idx) -> bool:
@@ -314,21 +315,15 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
             logger.error(f"  [X] KRİTİK HATA: {doc_type} belgesi 3 kere tıklama denenmesine rağmen indirilemedi!")
             return False
 
-        # Linkleri Sırayla İndir
+        # Sadece Hizmet (HD) Linklerini İndir
         current_idx = 1
-        for link in td_links:
-            success = try_download_safely(link, "TD Belgesi", current_idx)
+        for link in hd_links:
+            success = try_download_safely(link, "Hizmet (HD) Belgesi", current_idx)
             if not success:
                 return "error"
             current_idx += 1
 
-        for link in shd_links:
-            success = try_download_safely(link, "SHD Belgesi", current_idx)
-            if not success:
-                return "error"
-            current_idx += 1
-
-        logger.info(f"[{username_display}] Giriş Yapılan Ana İşyeri İçin Tüm ({total_files}) Belgeler Eksiksiz İndirildi!")
+        logger.info(f"[{username_display}] Sadece Hizmet Belgeleri ({total_files} adet) başarıyla indirildi!")
 
         return "success"
     except TimeoutException:

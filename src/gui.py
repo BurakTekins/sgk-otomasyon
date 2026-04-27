@@ -37,7 +37,7 @@ class App(ctk.CTk):
         self._startup_checks()
 
         self.title("SGK Otomasyon Botu")
-        self.geometry("850x750") # İki bar sığması için biraz uzattık
+        self.geometry("850x650") # Tek bar için yüksekliği biraz kısalttık
 
         # 1. DOSYA SEÇİM ALANI
         self.frame_top = ctk.CTkFrame(self)
@@ -92,7 +92,7 @@ class App(ctk.CTk):
         self.btn_start = ctk.CTkButton(self.frame_mid, text="BAŞLAT", command=self.start_automation, fg_color="green", hover_color="darkgreen")
         self.btn_start.pack(side="right", padx=10, pady=10)
 
-        # 2.5 ÇİFT PROGRESS BAR EKRANI
+        # 2.5 PROGRESS BAR EKRANI (SADECE E-BİLDİRGE)
         self.frame_progress = ctk.CTkFrame(self)
         self.frame_progress.pack(pady=(0, 10), padx=20, fill="x")
 
@@ -101,16 +101,8 @@ class App(ctk.CTk):
         self.lbl_prog_eb.pack(pady=(10, 0))
         
         self.bar_eb = ctk.CTkProgressBar(self.frame_progress, progress_color="#4da6ff")
-        self.bar_eb.pack(fill="x", padx=20, pady=(5, 10))
+        self.bar_eb.pack(fill="x", padx=20, pady=(5, 15))
         self.bar_eb.set(0)
-
-        # --- İşveren Progress ---
-        self.lbl_prog_isv = ctk.CTkLabel(self.frame_progress, text="İŞVEREN | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0", font=("Arial", 12, "bold"), text_color="#ffb347")
-        self.lbl_prog_isv.pack(pady=(5, 0))
-        
-        self.bar_isv = ctk.CTkProgressBar(self.frame_progress, progress_color="#ffb347")
-        self.bar_isv.pack(fill="x", padx=20, pady=(5, 15))
-        self.bar_isv.set(0)
 
         # 3. LOG EKRANI
         self.frame_log = ctk.CTkFrame(self)
@@ -187,8 +179,6 @@ class App(ctk.CTk):
         # Barları sıfırla
         self.bar_eb.set(0)
         self.lbl_prog_eb.configure(text="E-BİLDİRGE | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0")
-        self.bar_isv.set(0)
-        self.lbl_prog_isv.configure(text="İŞVEREN | İlerleme: 0 / 0 | Başarılı: 0 | Hatalı: 0")
 
         is_headless = self.chk_headless.get() == 1
         self._log_to_textbox(f"Baştılıyor... Dosya: {os.path.basename(self.selected_excel)}, Dönem: {period}, Tarayıcı Gizli: {is_headless}")
@@ -231,17 +221,12 @@ class App(ctk.CTk):
         self.after(0, popup)
 
     def update_progress(self, eb_curr, eb_tot, eb_succ, eb_fail, isv_curr, isv_tot, isv_succ, isv_fail):
-        """İki ayrı ilerleme çubuğunu ve metni günceller."""
+        """Arayüzdeki E-Bildirge ilerleme çubuğunu günceller."""
         def update():
-            # E-Bildirge
+            # İşveren verileri (isv_curr vb.) main.py'den gelse de artık dikkate alınmıyor.
             eb_val = eb_curr / eb_tot if eb_tot > 0 else 0
             self.bar_eb.set(eb_val)
             self.lbl_prog_eb.configure(text=f"E-BİLDİRGE | İlerleme: {eb_curr} / {eb_tot} | Başarılı: {eb_succ} | Hatalı: {eb_fail}")
-
-            # İşveren
-            isv_val = isv_curr / isv_tot if isv_tot > 0 else 0
-            self.bar_isv.set(isv_val)
-            self.lbl_prog_isv.configure(text=f"İŞVEREN | İlerleme: {isv_curr} / {isv_tot} | Başarılı: {isv_succ} | Hatalı: {isv_fail}")
             
         self.after(0, update)
 
