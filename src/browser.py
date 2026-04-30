@@ -85,6 +85,19 @@ def _check_and_solve_waf(driver: uc.Chrome) -> bool:
         return False
         
     # Eğer WAF varsa sistemi kilitletmek yerine doğrudan hata fırlat!
+    try:
+        import os
+        import time
+        from selenium.webdriver.common.by import By
+        os.makedirs("waf_captchas", exist_ok=True)
+        imgs = driver.find_elements(By.TAG_NAME, "img")
+        if imgs:
+            imgs[0].screenshot(f"waf_captchas/waf_{int(time.time())}.png")
+        else:
+            driver.save_screenshot(f"waf_captchas/waf_page_{int(time.time())}.png")
+    except Exception:
+        pass
+        
     raise Exception("WAF Hatası: SGK Anti-Bot duvarı tespit edildi.")
 
 def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_password: str, workplace_password: str, is_captcha_retry: bool = False) -> Literal["success", "captcha_fail", "site_error", "unknown_error", "waf_error", "browser_crash"]:
