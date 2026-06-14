@@ -360,13 +360,23 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
     checkpoints_dir = os.path.join(ana_dizin, "checkpoints")
     os.makedirs(checkpoints_dir, exist_ok=True)
 
+    # =====================================================================
+    # tracking_counter: Canlı işlem kaydı VE hatalılar exceli için ortak
+    # sayaç. Her çalıştırmada yeni numaralı dosya açılır, üstüne yazılmaz.
+    # =====================================================================
     tracking_counter = 1
-    while os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")) or \
-          os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")):
+    while (
+        os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")) or
+        os.path.exists(os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")) or
+        os.path.exists(os.path.join(ana_dizin, f"Hatalilar_EBildirge_{period}_{tracking_counter}.xlsx")) or
+        os.path.exists(os.path.join(ana_dizin, f"Hatalilar_Isveren_{period}_{tracking_counter}.xlsx"))
+    ):
         tracking_counter += 1
         
     tracking_file_ebildirge = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_EBildirge_{period}_{tracking_counter}.xlsx")
-    tracking_file_isveren = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")
+    tracking_file_isveren   = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_Isveren_{period}_{tracking_counter}.xlsx")
+    hatalilar_file_ebildirge = os.path.join(ana_dizin, f"Hatalilar_EBildirge_{period}_{tracking_counter}.xlsx")
+    hatalilar_file_isveren   = os.path.join(ana_dizin, f"Hatalilar_Isveren_{period}_{tracking_counter}.xlsx")
 
     error_state = {"consecutive_fails": 0, "consecutive_waf": 0, "lock": threading.Lock()}
     file_move_lock = threading.Lock()
@@ -388,6 +398,11 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
     # Final özeti için genel değişkenler
     toplam_firma_sayisi = 0
     genel_basarili = 0
+
+    # Tüm task'ları ilk turda bir kez toplayıp saklıyoruz
+    # Sistem erken kapanırsa "henüz denenmedi" tespiti için lazım
+    all_tasks_ebildirge = []  # tüm turlar boyunca oluşturulan tüm unique task'lar
+    all_tasks_isveren   = []
 
     # ================= TUR SİSTEMİ BAŞLANGICI =================
     MAX_TUR = 5
@@ -459,7 +474,11 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 t_is["muhur_yolu"] = muhur_yolu_isveren
                 tasks_isveren.append(t_is)
 
+        # İlk turda tüm task listesini kaydet (henüz denenmedi tespiti için)
         if tur == 1:
+            all_tasks_ebildirge = list(tasks_ebildirge)
+            all_tasks_isveren   = list(tasks_isveren)
+
             toplam_firma_sayisi = len(tasks_ebildirge) + len(tasks_isveren) + skipped_count_ebildirge + skipped_count_isveren
             genel_basarili = skipped_count_ebildirge + skipped_count_isveren
             logger.info(f"Hafızaya alınan E-Bildirge görev sayısı: {len(tasks_ebildirge)} (Atlanan: {skipped_count_ebildirge})")
@@ -481,7 +500,6 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
             else:
                 logger.info("2. Tura gerek kalmadı, 1. Turda her şey eksiksiz tamamlandı!")
             
-            # Progress barı sıfırda bırakmak yerine boşsa 0 gönderip çıkalım
             if progress_callback:
                 progress_callback(0, 0, 0, 0, 0, 0, 0, 0)
             break
@@ -646,7 +664,10 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
     logger.info("--------------------")
     logger.info(f"Tüm turlar tamamlandı. Sonuçlar derleniyor...")
 
+    # --- E-BİLDİRGE HATALILAR ---
     hatalilar_ebildirge = []
+
+    # 1. Denendi ama başarısız olanlar
     for r_dict in all_results_ebildirge.values():
         if r_dict.get("status") not in ("success", "stopped"):
             df_row = r_dict.get("original_row", [])
@@ -656,7 +677,22 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 satir[5] = r_dict.get("last_error", "Bilinmeyen Hata")
                 hatalilar_ebildirge.append(satir)
 
+    # 2. Hiç denenmeyenler (all_results'a girmemiş task'lar)
+    denenen_kullanici_anahtarlari_eb = set(all_results_ebildirge.keys())
+    for task in all_tasks_ebildirge:
+        anahtar = f"[{task['sehir']}-{task['sube']}] {task['user1']}/{task['user2']}"
+        if anahtar not in denenen_kullanici_anahtarlari_eb:
+            df_row = task.get("original_row", [])
+            if df_row:
+                satir = df_row.copy()
+                if len(satir) < 6: satir.extend([""] * (6 - len(satir)))
+                satir[5] = "Henüz Denenmedi"
+                hatalilar_ebildirge.append(satir)
+
+    # --- İŞVEREN HATALILAR ---
     hatalilar_isveren = []
+
+    # 1. Denendi ama başarısız olanlar
     for r_dict in all_results_isveren.values():
         if r_dict.get("status") not in ("success", "stopped"):
             df_row = r_dict.get("original_row", [])
@@ -666,21 +702,32 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 satir[5] = r_dict.get("last_error", "Bilinmeyen Hata")
                 hatalilar_isveren.append(satir)
 
+    # 2. Hiç denenmeyenler (all_results'a girmemiş task'lar)
+    denenen_kullanici_anahtarlari_isv = set(all_results_isveren.keys())
+    for task in all_tasks_isveren:
+        anahtar = f"[{task['sehir']}-{task['sube']}] {task['user1']}/{task['user2']}"
+        if anahtar not in denenen_kullanici_anahtarlari_isv:
+            df_row = task.get("original_row", [])
+            if df_row:
+                satir = df_row.copy()
+                if len(satir) < 6: satir.extend([""] * (6 - len(satir)))
+                satir[5] = "Henüz Denenmedi"
+                hatalilar_isveren.append(satir)
+
+    # --- EXCEL'E KAYDET (tracking_counter ile, üstüne yazmaz) ---
     if hatalilar_ebildirge:
-        out_excel = os.path.join(ana_dizin, f"Hatalilar_EBildirge_{period}.xlsx")
         try:
-            pd.DataFrame(hatalilar_ebildirge).to_excel(out_excel, index=False, header=False)
-            logger.info(f"E-Bildirge Hatalılar listesi dosyaya kaydedildi: {out_excel}")
-        except:
-            pass
+            pd.DataFrame(hatalilar_ebildirge).to_excel(hatalilar_file_ebildirge, index=False, header=False)
+            logger.info(f"E-Bildirge Hatalılar listesi dosyaya kaydedildi: {hatalilar_file_ebildirge}")
+        except Exception as e:
+            logger.error(f"E-Bildirge Hatalılar Excel yazma hatası: {e}")
             
     if hatalilar_isveren:
-        out_excel = os.path.join(ana_dizin, f"Hatalilar_Isveren_{period}.xlsx")
         try:
-            pd.DataFrame(hatalilar_isveren).to_excel(out_excel, index=False, header=False)
-            logger.info(f"İşveren Hatalılar listesi dosyaya kaydedildi: {out_excel}")
-        except:
-            pass
+            pd.DataFrame(hatalilar_isveren).to_excel(hatalilar_file_isveren, index=False, header=False)
+            logger.info(f"İşveren Hatalılar listesi dosyaya kaydedildi: {hatalilar_file_isveren}")
+        except Exception as e:
+            logger.error(f"İşveren Hatalılar Excel yazma hatası: {e}")
 
     logger.info(f"GENEL İŞLEM RAPORU -> Başarılı: {genel_basarili}, Kesin Hatalı ({MAX_TUR} Turda Da Yapılamayan): {len(hatalilar_ebildirge) + len(hatalilar_isveren)}")
 
