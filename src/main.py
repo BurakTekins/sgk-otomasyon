@@ -156,7 +156,12 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                     pdf_files = glob.glob(os.path.join(temp_dl_dir, "*.pdf"))
                     for pdf_file in pdf_files:
                         dosya_adi = os.path.basename(pdf_file)
-                        if "AsgariDestek" in dosya_adi or "Asgari_Ucret_Destegi" in dosya_adi:
+                        
+                        # Yeni dinamik filtre: Dosya adı doğrudan Excel'deki Şube Adı (A Sütunu) ile aynıysa 
+                        # VEYA standart AsgariDestek isimlerini içeriyorsa bu Asgari Ücret Desteği belgesidir.
+                        is_asgari_destek = (dosya_adi == f"{mevcut_sube_adi}.pdf") or ("AsgariDestek" in dosya_adi) or ("Asgari_Ucret_Destegi" in dosya_adi)
+
+                        if is_asgari_destek:
                             yeni_ad = f"{mevcut_sube_adi}.pdf" if mevcut_sube_adi and mevcut_sube_adi != "nan" else dosya_adi
                             if file_move_lock: file_move_lock.acquire()
                             try:
@@ -182,7 +187,6 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
                                 shutil.move(pdf_file, hedef)
                             finally:
                                 if file_move_lock: file_move_lock.release()
-                
                 elif islem_res == "captcha_fail":
                     last_error = "Birçok kez Captcha Hatası"
                     status = "site_error"
