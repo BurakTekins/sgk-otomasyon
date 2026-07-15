@@ -185,7 +185,7 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         
         final_source = driver.page_source.lower()
         
-        _logger.info(f"🤖 Modelin Tahmini: {sol}") # Çözdüğü kodu log basalım
+        _logger.info(f"Modelin Tahmini: {sol}") # Çözdüğü kodu log basalım
         
         # ÖNCELİKLE HATA KONTROLLERİ YAPILMALI
         if "güvenlik anahtarı hatalıdır" in final_source or "güvenlik kodunu hatalı" in final_source:
@@ -200,13 +200,13 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
             
         # Eğer sayfa yüklenmediyse ve eski sayfada takılı kaldıysa form düğmesini arayıp anlayabiliriz
         if "id=\"kullaniciilkkontrollergiris_isyeri_sifre\"" in final_source:
-             _logger.warning("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
+             _logger.warning("Hata verilmedi ama giriş sayfasına geri atıldı.")
              return "captcha_fail"
 
         return "success"
 
     except Exception as e:
-        _logger.error(f"❌ Login Hatası: {e}")
+        _logger.error(f"Login Hatası: {e}")
         if "WAF" in str(e):
             return "waf_error"
         if "no such window" in str(e) or "web view not found" in str(e) or "target window already closed" in str(e):

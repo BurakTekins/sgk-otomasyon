@@ -194,7 +194,7 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
         
         final_source = driver.page_source.lower()
         
-        _logger.info(f"🤖 Modelin Tahmini: {sol}") # Çözdüğü kodu log basalım
+        _logger.info(f"Modelin Tahmini: {sol}") # Çözdüğü kodu log basalım
         
         # ÖNCELİKLE HATA KONTROLLERİ YAPILMALI
         if "güvenlik anahtarı hatalıdır" in final_source or "güvenlik kodunu hatalı" in final_source:
@@ -209,13 +209,13 @@ def login(driver: uc.Chrome, username_part1: str, username_part2: str, system_pa
             
         # Eğer sayfa yüklenmediyse ve eski sayfada takılı kaldıysa form düğmesini arayıp anlayabiliriz
         if "id=\"kullaniciilkkontrollergiris_isyeri_sifre\"" in final_source:
-             _logger.warning("⚠️ Hata verilmedi ama giriş sayfasına geri atıldı.")
+             _logger.warning("Hata verilmedi ama giriş sayfasına geri atıldı.")
              return "captcha_fail"
 
         return "success"
 
     except Exception as e:
-        _logger.error(f"❌ Login Hatası: {e}")
+        _logger.error(f"Login Hatası: {e}")
         if "WAF" in str(e):
             return "waf_error"
         if "no such window" in str(e) or "web view not found" in str(e) or "target window already closed" in str(e):
@@ -368,41 +368,48 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
                         import pdfplumber
                         import re
 
+                        bulunan_donemler = set()
+                        text_pattern = re.compile(r"^\s*\d+\s+(\d{4})\s+(\d{1,2})\b")
+
+                        def donem_ekle(yil_text, ay_text):
+                            yil_int = int(yil_text)
+                            ay_int = int(ay_text)
+                            if 2000 <= yil_int <= 2100 and 1 <= ay_int <= 12:
+                                bulunan_donemler.add((str(yil_int), f"{ay_int:02d}"))
+
                         with pdfplumber.open(son_inen_pdf) as pdf:
                             for page in pdf.pages:
-                                # YÖNTEM 1: Yapısal Tablo Analizi
                                 tables = page.extract_tables()
                                 for table in tables:
                                     for row in table:
                                         row_clean = [str(cell).strip() for cell in row if cell is not None and str(cell).strip() != ""]
-                                        # Yıl Index 1'de, Ay Index 2'de olmak zorunda. Tahsilat Tarihi (Index 5) okunmaz.
-                                        if len(row_clean) >= 3:
-                                            if row_clean[1] == target_y_str and row_clean[2] == target_m_str:
-                                                bulundu = True
-                                                break
-                                    if bulundu: break
-                                
-                                # YÖNTEM 2: Emniyet Sibobu (Tablo okunamazsa satır başından Regex)
-                                if not bulundu:
-                                    text = page.extract_text()
-                                    if text:
-                                        # ^ işareti regex'te "satırın başlangıcı" demektir. 
-                                        pattern = re.compile(rf"^\s*\d+\s+{target_y_str}\s+{target_m_str}\b")
-                                        for line in text.split('\n'):
-                                            if pattern.search(line):
-                                                bulundu = True
-                                                break
-                                if bulundu: break
+                                        if len(row_clean) >= 3 and re.fullmatch(r"\d{4}", row_clean[1]) and re.fullmatch(r"\d{1,2}", row_clean[2]):
+                                            donem_ekle(row_clean[1], row_clean[2])
 
-                        if not bulundu:
-                            logger.warning(f"[{username_display}] ❌ DİKKAT: PDF'te {target_y_str}/{target_m_str} eşleşmedi! Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
+                                text = page.extract_text()
+                                if text:
+                                    for line in text.split('\n'):
+                                        match = text_pattern.search(line)
+                                        if match:
+                                            donem_ekle(match.group(1), match.group(2))
+
+                        hedef_donem = (target_y_str, target_m_str)
+                        bulundu = hedef_donem in bulunan_donemler
+                        fazla_donemler = sorted(bulunan_donemler - {hedef_donem})
+
+                        if not bulundu or fazla_donemler:
+                            if fazla_donemler:
+                                fazla_log = ", ".join(f"{y}/{m}" for y, m in fazla_donemler)
+                                logger.warning(f"[{username_display}] DİKKAT: PDF'te hedef dışı dönem var: {fazla_log}. Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
+                            else:
+                                logger.warning(f"[{username_display}] DİKKAT: PDF'te {target_y_str}/{target_m_str} eşleşmedi! Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
                             supheli_dir = os.path.join(os.path.dirname(download_dir), "SUPHELI_PDFLER")
                             os.makedirs(supheli_dir, exist_ok=True)
                             yeni_ad = f"HATA_{target_y_str}_{target_m_str}_{os.path.basename(son_inen_pdf)}"
                             shutil.move(son_inen_pdf, os.path.join(supheli_dir, yeni_ad))
                             asgari_hata_var = True
                         else:
-                            logger.info(f"[{username_display}] ✅ PDF İÇERİĞİ TEYİT EDİLDİ: {target_y_str}/{target_m_str} dönemi belgede mevcut.")
+                            logger.info(f"[{username_display}] PDF İÇERİĞİ TEYİT EDİLDİ: {target_y_str}/{target_m_str} dönemi belgede mevcut.")
 
                     except ImportError:
                         logger.error(f"[{username_display}] KRİTİK EKSİK: 'pdfplumber' kurulu değil! İçerik doğrulanamadı.")
@@ -496,6 +503,7 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
 
         if asgari_hata_var:
             logger.warning(f"[{username_display}] İşlem bitti ama Asgari Destek sorunlu olduğu için hatalı sayılacak.")
+            return "pdf_icerik_uyumsuz"
 
         return "success"
         

@@ -246,11 +246,11 @@ def process_single_task(task_dict, ana_dizin, period, stop_event, is_headless, l
         tracking_file = os.path.join(ana_dizin, f"Canli_Islem_Kaydi_{target_system_name}_{period}_1.xlsx")
 
     durum_raporu = ""
-    if status == "success": durum_raporu = "✅ Başarılı"
-    elif status == "no_data": durum_raporu = "❌ Belge Yok"
-    elif status == "waf_error": durum_raporu = "❌ WAF Hatası"
-    elif status == "stopped": durum_raporu = "❌ Durduruldu"
-    else: durum_raporu = f"❌ {last_error}" if last_error else "❌ Hata"
+    if status == "success": durum_raporu = "Başarılı"
+    elif status == "no_data": durum_raporu = "Belge Yok"
+    elif status == "waf_error": durum_raporu = "WAF Hatası"
+    elif status == "stopped": durum_raporu = "Durduruldu"
+    else: durum_raporu = last_error if last_error else "Hata"
 
     try:
         if file_move_lock: file_move_lock.acquire()
@@ -602,7 +602,7 @@ def run_automation(excel_path: str, period: str, gui_handler: logging.Handler = 
                 except concurrent.futures.TimeoutError:
                     executor.shutdown(wait=False)
                     kilitli_hesap = f"[{task['sehir']}-{task['sube']}] {task['user1']}/{task['user2']}"
-                    logger.error(f"❌ {kilitli_hesap} SİSTEM KİLİTLENDİ (TIMEOUT)! 3 dakika boyunca tepki gelmedi. Zorla atlanıyor...")
+                    logger.error(f"{kilitli_hesap} SİSTEM KİLİTLENDİ (TIMEOUT)! 3 dakika boyunca tepki gelmedi. Zorla atlanıyor...")
                     
                     res = {
                         "username": kilitli_hesap,

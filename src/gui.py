@@ -131,11 +131,11 @@ class App(ctk.CTk):
     def _startup_checks(self):
         errors = []
         if not os.path.exists(MODEL_DIR):
-            errors.append(f"❌ CHAMPION_V2 (Captcha Modeli) klasörü bulunamadı!\nBeklenen Konum: {MODEL_DIR}")
+            errors.append(f"CHAMPION_V2 (Captcha Modeli) klasörü bulunamadı!\nBeklenen Konum: {MODEL_DIR}")
         
         # Eğer config'de executable atanmışsa ve yoksa
         if CHROMIUM_EXECUTABLE and not os.path.exists(CHROMIUM_EXECUTABLE):
-            errors.append(f"❌ Chromium tarayıcısı bulunamadı!\nBeklenen Konum: {CHROMIUM_EXECUTABLE}")
+            errors.append(f"Chromium tarayıcısı bulunamadı!\nBeklenen Konum: {CHROMIUM_EXECUTABLE}")
             
         if errors:
             import tkinter.messagebox as messagebox
@@ -252,7 +252,7 @@ class App(ctk.CTk):
             win.geometry("350x250")
             win.attributes("-topmost", True)
             
-            lbl_title = ctk.CTkLabel(win, text="🏆 Otomasyon Tamamlandı", font=("Arial", 16, "bold"))
+            lbl_title = ctk.CTkLabel(win, text="Otomasyon Tamamlandı", font=("Arial", 16, "bold"))
             lbl_title.pack(pady=15)
             
             ctk.CTkLabel(win, text=f"Toplam Firma Sayısı: {summary_data.get('total', 0)}").pack(pady=5)
