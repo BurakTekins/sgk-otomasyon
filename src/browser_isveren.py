@@ -397,17 +397,16 @@ def download_documents(driver: uc.Chrome, period: str, logger: logging.Logger, u
                         bulundu = hedef_donem in bulunan_donemler
                         fazla_donemler = sorted(bulunan_donemler - {hedef_donem})
 
-                        if not bulundu or fazla_donemler:
-                            if fazla_donemler:
-                                fazla_log = ", ".join(f"{y}/{m}" for y, m in fazla_donemler)
-                                logger.warning(f"[{username_display}] DİKKAT: PDF'te hedef dışı dönem var: {fazla_log}. Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
-                            else:
-                                logger.warning(f"[{username_display}] DİKKAT: PDF'te {target_y_str}/{target_m_str} eşleşmedi! Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
+                        if not bulundu:
+                            logger.warning(f"[{username_display}] DİKKAT: PDF'te {target_y_str}/{target_m_str} eşleşmedi! Dosya 'SUPHELI_PDFLER' klasörüne taşınıyor.")
                             supheli_dir = os.path.join(os.path.dirname(download_dir), "SUPHELI_PDFLER")
                             os.makedirs(supheli_dir, exist_ok=True)
                             yeni_ad = f"HATA_{target_y_str}_{target_m_str}_{os.path.basename(son_inen_pdf)}"
                             shutil.move(son_inen_pdf, os.path.join(supheli_dir, yeni_ad))
                             asgari_hata_var = True
+                        elif fazla_donemler:
+                            fazla_log = ", ".join(f"{y}/{m}" for y, m in fazla_donemler)
+                            logger.info(f"[{username_display}] PDF hedef dönemi içeriyor; diğer dönemler de kabul edildi: {fazla_log}")
                         else:
                             logger.info(f"[{username_display}] PDF İÇERİĞİ TEYİT EDİLDİ: {target_y_str}/{target_m_str} dönemi belgede mevcut.")
 
